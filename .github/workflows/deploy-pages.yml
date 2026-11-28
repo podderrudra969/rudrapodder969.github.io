@@ -2,7 +2,7 @@ name: Deploy RUDRA EDITS to GitHub Pages
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "master"]
   workflow_dispatch:
 
 permissions:
@@ -26,13 +26,31 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: false
+
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
       - name: Build production site for GitHub Pages
         env:
-          VITE_BASE_PATH: ${{ endsWith(github.event.repository.name, '.github.io') && '/' || format('/{0}/', github.event.repository.name) }}
-        run: npm run build
+          PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          if [ -n "$PAGES_BASE_PATH" ]; then
+            export VITE_BASE_PATH="${PAGES_BASE_PATH%/}/"
+          elif echo "$REPO_NAME" | grep -q '\.github\.io$'; then
+            export VITE_BASE_PATH="/"
+          elif [ -n "$REPO_NAME" ]; then
+            export VITE_BASE_PATH="/${REPO_NAME}/"
+          else
+            export VITE_BASE_PATH="/"
+          fi
+          echo "Building with VITE_BASE_PATH=$VITE_BASE_PATH"
+          npm run build
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

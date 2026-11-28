@@ -28,6 +28,155 @@ const COLLABORATOR_COLORS = [
   "#ec4899",
 ];
 
+const OFFLINE_FALLBACK_ASSETS: StudioAsset[] = [
+  {
+    id: "asset-edit-055207",
+    name: "VID_20261022_055207_555.mp4",
+    type: "video",
+    mimeType: "video/mp4",
+    url: "/assets/aistudio/VID_20261022_055207_555_8918da77.mp4",
+    sizeBytes: 18_292_323,
+    durationSec: 17.77,
+    resolution: "1080x1080",
+    fps: 60,
+    codec: "H.264 / MP4",
+    colorSpace: "Rec.709",
+    uploadedBy: "Rudra Lead",
+    uploadedAt: "2026-11-27T04:54:00.000Z",
+    isDefault: true,
+  },
+  {
+    id: "asset-edit-055135",
+    name: "VID_20261022_055135_917.mp4",
+    type: "video",
+    mimeType: "video/mp4",
+    url: "/assets/aistudio/VID_20261022_055135_917_0a248171.mp4",
+    sizeBytes: 8_806_839,
+    durationSec: 23.36,
+    resolution: "1024x1280",
+    fps: 30,
+    codec: "H.264 / MP4",
+    colorSpace: "Rec.709",
+    uploadedBy: "Rudra Lead",
+    uploadedAt: "2026-11-27T04:54:10.000Z",
+    isDefault: true,
+  },
+  {
+    id: "asset-vogueworld-hollywood",
+    name: "VogueWorld Hollywood Edit (720p).mp4",
+    type: "video",
+    mimeType: "video/mp4",
+    url: "/assets/aistudio/____thv________gracieabrams____dojacat____VogueWorld-_Hollywood__________________________________4e610bb7.mp4",
+    sizeBytes: 11_153_850,
+    durationSec: 17.16,
+    resolution: "1280x720",
+    fps: 30,
+    codec: "H.264 / MP4",
+    colorSpace: "Rec.709",
+    uploadedBy: "Rudra Lead",
+    uploadedAt: "2026-11-27T04:54:20.000Z",
+    isDefault: true,
+  },
+  {
+    id: "asset-navia-montagem-white",
+    name: "4K Live Wallpaper - Navia Montagem Shirt White (Anime Dance Loop).webm",
+    type: "video",
+    mimeType: "video/webm",
+    url: "/assets/aistudio/4k_Live_Wallpaper_-_Navia_Montagem_Shirt_White_4K_Live_Wallpaper___Anime_Girls_Dance_Loop_Background__PC_Free_Download_2a8462a1.webm",
+    sizeBytes: 12_910_848,
+    durationSec: 19.91,
+    resolution: "1920x1080",
+    fps: 60,
+    codec: "AV1 / WebM",
+    colorSpace: "Rec.709",
+    uploadedBy: "Rudra Lead",
+    uploadedAt: "2026-11-27T04:48:00.000Z",
+    isDefault: true,
+  },
+  {
+    id: "asset-tycee-montagem-blue",
+    name: "Tycee - Montagem Shirt Blue (Genshin Girls Compilation 4K).webm",
+    type: "video",
+    mimeType: "video/webm",
+    url: "/assets/aistudio/Tycee_-_Montagem_Shirt_Blue_____Genshin_Girls_Compilation___10_10_Live_Wallpaper_47bd3401.webm",
+    sizeBytes: 22_657_336,
+    durationSec: 19.87,
+    resolution: "3840x2160",
+    fps: 30,
+    codec: "AV1 / WebM",
+    colorSpace: "Rec.709",
+    uploadedBy: "Rudra Lead",
+    uploadedAt: "2026-11-27T04:49:00.000Z",
+    isDefault: true,
+  },
+];
+
+function createOfflineFallbackRoom(roomId: string, user: LocalUser): ProjectRoomState {
+  return {
+    roomId,
+    settings: {
+      title: roomId === "obsidian-cut" ? "Obsidian Horizon — Director's Cut" : `Session: ${roomId}`,
+      resolution: "3840x2160",
+      fps: 30,
+      durationSec: 40,
+      masterLut: "Rec.709 Neutral",
+    },
+    tracks: [
+      { id: "track-t1", name: "T1 · Titles", kind: "title", muted: false, locked: false },
+      { id: "track-v2", name: "V2 · Overlays", kind: "video", muted: false, locked: false },
+      { id: "track-v1", name: "V1 · Picture", kind: "video", muted: false, locked: false },
+      { id: "track-a1", name: "A1 · Mixdown", kind: "audio", muted: false, locked: false },
+    ],
+    clips: [
+      {
+        id: "clip-1",
+        assetId: "asset-navia-montagem-white",
+        trackId: "track-v1",
+        label: "Navia Montagem White",
+        type: "video",
+        startSec: 0,
+        durationSec: 19.91,
+        trimOffsetSec: 0,
+        opacity: 100,
+        scale: 100,
+        fadeInSec: 0.3,
+        fadeOutSec: 0.3,
+        colorGrade: { exposure: 0, contrast: 100, saturation: 100, temperature: 0, vignette: 0 },
+        updatedBy: "Rudra Lead",
+      },
+      {
+        id: "clip-2",
+        assetId: "asset-tycee-montagem-blue",
+        trackId: "track-v1",
+        label: "Tycee Montagem Blue 4K",
+        type: "video",
+        startSec: 19.91,
+        durationSec: 19.87,
+        trimOffsetSec: 0,
+        opacity: 100,
+        scale: 100,
+        fadeInSec: 0.3,
+        fadeOutSec: 0.3,
+        colorGrade: { exposure: 0, contrast: 100, saturation: 100, temperature: 0, vignette: 0 },
+        updatedBy: "Rudra Lead",
+      },
+    ],
+    comments: [],
+    assets: OFFLINE_FALLBACK_ASSETS,
+    collaborators: [
+      {
+        id: user.id,
+        name: user.name,
+        role: user.role,
+        color: user.color,
+        playheadSec: 0,
+        isPlaying: false,
+        lastSeen: Date.now(),
+      },
+    ],
+  };
+}
+
 function getOrCreateLocalUser(): LocalUser {
   try {
     const saved = sessionStorage.getItem("rudra-studio-user");
@@ -76,13 +225,23 @@ export function useStudioSocket(roomId: string) {
   useEffect(() => {
     let cancelled = false;
     fetch(apiUrl(`/api/rooms/${encodeURIComponent(roomId)}`))
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: ProjectRoomState | null) => {
-        if (!cancelled && data) {
-          setRoomState((prev) => prev ?? data);
+      .then(async (res) => {
+        if (!res.ok) return null;
+        try {
+          return (await res.json()) as ProjectRoomState;
+        } catch {
+          return null;
         }
       })
-      .catch(() => {});
+      .then((data: ProjectRoomState | null) => {
+        if (cancelled) return;
+        setRoomState((prev) => prev ?? data ?? createOfflineFallbackRoom(roomId, localUserRef.current));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRoomState((prev) => prev ?? createOfflineFallbackRoom(roomId, localUserRef.current));
+        }
+      });
     return () => {
       cancelled = true;
     };

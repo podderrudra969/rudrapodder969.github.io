@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import type { StudioRole, StudioUserProfile } from "../lib/firebase";
+import { staticUrl } from "../lib/api";
 import { Check, LogOut, ShieldCheck, X } from "lucide-react";
 
 const ADMIN_EMAILS = new Set([
@@ -103,7 +104,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         <div className="relative z-10 flex items-start justify-between gap-4">
           <div className="flex items-center gap-3">
             <img
-              src="/assets/aistudio/IMG-20260708-WA0000_78ffaa86.jpg"
+              src={staticUrl("/assets/aistudio/IMG-20260708-WA0000_78ffaa86.jpg")}
               alt="RUDRA EDITS"
               referrerPolicy="no-referrer"
               className="h-10 w-10 rounded-full object-cover border border-border shrink-0"
