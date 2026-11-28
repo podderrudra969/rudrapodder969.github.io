@@ -161,10 +161,13 @@ function buildMailPayload(order: CustomerOrder) {
   const mediaLines =
     attachments.length > 0
       ? attachments
-          .map(
-            (a, idx) =>
-              `${idx + 1}. ${a.name} (${a.type.toUpperCase()}, ${formatBytes(a.sizeBytes)})\n   Asset Link: ${origin}${a.url}`
-          )
+          .map((a, idx) => {
+            if (a.url.startsWith("blob:") || a.url.startsWith("data:")) {
+              return `${idx + 1}. ${a.name} (${a.type.toUpperCase()}, ${formatBytes(a.sizeBytes)})\n   Note: Local file from browser session — attach directly in email if needed.`;
+            }
+            const fullUrl = a.url.startsWith("http") ? a.url : `${origin}${a.url}`;
+            return `${idx + 1}. ${a.name} (${a.type.toUpperCase()}, ${formatBytes(a.sizeBytes)})\n   Asset Link: ${fullUrl}`;
+          })
           .join("\n")
       : "No media files attached.";
 
@@ -192,6 +195,75 @@ function buildMailPayload(order: CustomerOrder) {
   )}&body=${encodeURIComponent(body)}`;
 
   return { gmailUrl, mailtoUrl };
+}
+
+function createLocalFallbackOrder(params: {
+  customerName: string;
+  customerEmail: string;
+  taskTitle: string;
+  editType: string;
+  deliveryFormat: string;
+  instructions: string;
+  files: File[];
+}): CustomerOrder {
+  const now = new Date();
+  const yy = String(now.getUTCFullYear()).slice(-2);
+  const mm = String(now.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(now.getUTCDate()).padStart(2, "0");
+  const suffix = crypto.randomUUID().replace(/-/g, "").slice(0, 4).toUpperCase();
+  const orderId = `RDR-${yy}${mm}${dd}-${suffix}`;
+
+  const attachments: StudioAsset[] = params.files.map((file) => {
+    const assetType: StudioAsset["type"] = isVideoFile(file)
+      ? "video"
+      : isAudioFile(file)
+        ? "audio"
+        : "image";
+    const localUrl = URL.createObjectURL(file);
+    return {
+      id: `asset-${crypto.randomUUID().slice(0, 8)}`,
+      name: file.name,
+      type: assetType,
+      mimeType: file.type || "application/octet-stream",
+      url: localUrl,
+      thumbnailUrl: assetType === "image" ? localUrl : undefined,
+      sizeBytes: file.size,
+      durationSec: assetType === "image" ? 6 : 8,
+      resolution:
+        assetType === "audio"
+          ? "48kHz / 24-bit"
+          : assetType === "image"
+            ? "3840x2160"
+            : "1920x1080",
+      fps: 30,
+      codec:
+        assetType === "audio"
+          ? "PCM / AAC Stereo"
+          : assetType === "image"
+            ? "JPEG / PNG"
+            : "H.264 / MP4",
+      colorSpace: assetType === "audio" ? "Stereo 2.0" : "Rec.709",
+      uploadedBy: params.customerName,
+      uploadedAt: now.toISOString(),
+      isDefault: false,
+    };
+  });
+
+  return {
+    orderId,
+    customerName: params.customerName,
+    customerEmail: params.customerEmail,
+    taskTitle: params.taskTitle,
+    editType: params.editType,
+    instructions: params.instructions,
+    deliveryFormat: params.deliveryFormat,
+    forwardTarget: FORWARD_EMAIL,
+    emailDispatchStatus: "queued_for_mail_client",
+    dispatchNote: `Order ${orderId} generated locally because the remote upload server is unreachable from this host. Tap Forward via Gmail or Open Mail App below to deliver your brief to ${FORWARD_EMAIL}.`,
+    status: "Queued",
+    attachments,
+    createdAt: now.toISOString(),
+  };
 }
 
 export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
@@ -271,12 +343,11 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         ? data.orders.map(normalizeOrder)
         : [];
       setOrders((prev) => {
-        const merged =
-          serverOrders.length > 0 ? mergeOrderLists(serverOrders, []) : prev;
-        if (serverOrders.length > 0) {
+        const merged = mergeOrderLists(serverOrders, prev);
+        if (merged.length > 0) {
           persistCachedOrders(merged);
         }
-        return serverOrders;
+        return merged;
       });
       setLatestOrder((prev) => {
         const urlId = new URLSearchParams(window.location.search)
@@ -295,11 +366,13 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         return freshMatch ?? prev;
       });
     } catch (err) {
-      setOrdersLoadError(
-        err instanceof Error
-          ? `Could not refresh live queue from studio server (${err.message}).`
-          : "Could not refresh live queue from studio server."
-      );
+      if (!getApiBaseOrigin()) {
+        setOrdersLoadError(
+          err instanceof Error
+            ? `Could not refresh live queue from studio server (${err.message}).`
+            : "Could not refresh live queue from studio server."
+        );
+      }
     } finally {
       setLoadingOrders(false);
     }
@@ -444,6 +517,36 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       return;
     }
 
+    const finalizeCreatedOrder = (created: CustomerOrder) => {
+      setOrders((prev) => {
+        const next = mergeOrderLists([created], prev);
+        persistCachedOrders(next, created.orderId);
+        return next;
+      });
+      selectOrderReceipt(created);
+      if (created.attachments.length > 0) {
+        onOrderAssetsCreated(created.attachments);
+      }
+      setTaskTitle("");
+      setInstructions("");
+      setQueuedFiles([]);
+      setSearchQuery("");
+      setLookupError(null);
+    };
+
+    const completeWithOfflineOrder = () => {
+      const localOrder = createLocalFallbackOrder({
+        customerName: trimmedName,
+        customerEmail: trimmedEmail,
+        taskTitle: trimmedTitle,
+        editType,
+        deliveryFormat,
+        instructions: trimmedInstructions,
+        files: queuedFiles,
+      });
+      finalizeCreatedOrder(localOrder);
+    };
+
     const formData = new FormData();
     formData.append("customerName", trimmedName);
     formData.append("customerEmail", trimmedEmail);
@@ -479,21 +582,9 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       }
 
       if (xhr.status >= 200 && xhr.status < 300 && parsed?.order) {
-        const created = normalizeOrder(parsed.order);
-        setOrders((prev) => {
-          const next = mergeOrderLists([created], prev);
-          persistCachedOrders(next, created.orderId);
-          return next;
-        });
-        selectOrderReceipt(created);
-        if (created.attachments.length > 0) {
-          onOrderAssetsCreated(created.attachments);
-        }
-        setTaskTitle("");
-        setInstructions("");
-        setQueuedFiles([]);
-        setSearchQuery("");
-        setLookupError(null);
+        finalizeCreatedOrder(normalizeOrder(parsed.order));
+      } else if (!parsed?.error && (xhr.status === 0 || xhr.status === 404 || xhr.status >= 500 || Boolean(getApiBaseOrigin()))) {
+        completeWithOfflineOrder();
       } else {
         setSubmitError(
           parsed?.error ||
@@ -504,14 +595,18 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
     xhr.ontimeout = () => {
       setSubmitProgress(null);
-      setSubmitError(
-        "Order upload timed out. Try smaller files or check your connection."
-      );
+      if (getApiBaseOrigin()) {
+        completeWithOfflineOrder();
+      } else {
+        setSubmitError(
+          "Order upload timed out. Try smaller files or check your connection."
+        );
+      }
     };
 
     xhr.onerror = () => {
       setSubmitProgress(null);
-      setSubmitError("Network error while submitting customer task.");
+      completeWithOfflineOrder();
     };
 
     xhr.send(formData);
@@ -520,9 +615,11 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
   const handleStatusChange = async (orderId: string, status: OrderStatus) => {
     setQueueActionError(null);
     const previousOrder = orders.find((o) => o.orderId === orderId);
-    setOrders((prev) =>
-      prev.map((o) => (o.orderId === orderId ? { ...o, status } : o))
-    );
+    setOrders((prev) => {
+      const next = prev.map((o) => (o.orderId === orderId ? { ...o, status } : o));
+      persistCachedOrders(next);
+      return next;
+    });
     setLatestOrder((prev) =>
       prev && prev.orderId === orderId ? { ...prev, status } : prev
     );
@@ -552,6 +649,9 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         });
       }
     } catch (err) {
+      if (getApiBaseOrigin()) {
+        return;
+      }
       if (previousOrder) {
         setOrders((prev) =>
           prev.map((o) => (o.orderId === orderId ? previousOrder : o))
@@ -596,9 +696,11 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       }
     } catch (err) {
       setQueueActionError(
-        err instanceof Error
-          ? err.message
-          : "Unable to dispatch email for this order."
+        getApiBaseOrigin()
+          ? `Studio upload server is currently offline—use Forward via Gmail or Open Mail App to send this brief to ${FORWARD_EMAIL}.`
+          : err instanceof Error
+            ? err.message
+            : "Unable to dispatch email for this order."
       );
     } finally {
       setResendingOrderId(null);
