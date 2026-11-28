@@ -1,0 +1,7 @@
+node_modules
+dist
+storage
+data
+.env*
+*.log
+*.tar.gz

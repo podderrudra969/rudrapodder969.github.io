@@ -1,0 +1,1267 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  CustomerOrder,
+  EmailDispatchStatus,
+  OrderStatus,
+  StudioAsset,
+} from "../types/studio";
+import { apiUrl, getApiBaseOrigin, mediaUrl, staticUrl } from "../lib/api";
+import { copyToClipboard } from "../lib/clipboard";
+import { formatBytes } from "../lib/timecode";
+import { LiquidGlassSurface } from "@/components/ui/liquid-glass-surface";
+import {
+  Check,
+  Copy,
+  Film,
+  Image as ImageIcon,
+  Mail,
+  Music,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  Trash2,
+  Upload,
+} from "lucide-react";
+
+const FORWARD_EMAIL = "podderrudra969@gmail.com";
+const MAX_FILES_PER_ORDER = 12;
+const MAX_FILE_BYTES = 512 * 1024 * 1024;
+const LOCAL_ORDERS_KEY = "rudra_recent_orders_v1";
+const LOCAL_LATEST_ORDER_ID_KEY = "rudra_latest_order_id_v1";
+
+const ALLOWED_MEDIA_EXTENSIONS = new Set([
+  ".mp4",
+  ".mov",
+  ".webm",
+  ".mkv",
+  ".avi",
+  ".m4v",
+  ".r3d",
+  ".braw",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+  ".heic",
+  ".dng",
+  ".wav",
+  ".mp3",
+  ".aac",
+  ".flac",
+  ".m4a",
+]);
+
+function isSupportedMediaFile(file: File): boolean {
+  const mime = (file.type || "").toLowerCase();
+  if (
+    mime.startsWith("video/") ||
+    mime.startsWith("image/") ||
+    mime.startsWith("audio/")
+  ) {
+    return true;
+  }
+  const dotIdx = file.name.lastIndexOf(".");
+  const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : "";
+  return ALLOWED_MEDIA_EXTENSIONS.has(ext);
+}
+
+function isVideoFile(file: File): boolean {
+  if (file.type.startsWith("video/")) return true;
+  const dotIdx = file.name.lastIndexOf(".");
+  const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : "";
+  return [".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".r3d", ".braw"].includes(
+    ext
+  );
+}
+
+function isAudioFile(file: File): boolean {
+  if (file.type.startsWith("audio/")) return true;
+  const dotIdx = file.name.lastIndexOf(".");
+  const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : "";
+  return [".wav", ".mp3", ".aac", ".flac", ".m4a", ".ogg"].includes(ext);
+}
+
+function normalizeOrder(raw: CustomerOrder): CustomerOrder {
+  return {
+    ...raw,
+    attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
+  };
+}
+
+function readCachedOrders(): CustomerOrder[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_ORDERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as CustomerOrder[];
+    return Array.isArray(parsed) ? parsed.map(normalizeOrder) : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistCachedOrders(nextOrders: CustomerOrder[], latestId?: string | null) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      LOCAL_ORDERS_KEY,
+      JSON.stringify(nextOrders.slice(0, 30))
+    );
+    if (latestId) {
+      window.localStorage.setItem(LOCAL_LATEST_ORDER_ID_KEY, latestId);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function mergeOrderLists(
+  primary: CustomerOrder[],
+  fallback: CustomerOrder[]
+): CustomerOrder[] {
+  const map = new Map<string, CustomerOrder>();
+  for (const item of fallback) {
+    const norm = normalizeOrder(item);
+    map.set(norm.orderId.toUpperCase(), norm);
+  }
+  for (const item of primary) {
+    const norm = normalizeOrder(item);
+    map.set(norm.orderId.toUpperCase(), norm);
+  }
+  return Array.from(map.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+}
+
+function formatDispatchLabel(status: EmailDispatchStatus): string {
+  switch (status) {
+    case "resend_sent":
+      return `Auto-emailed to ${FORWARD_EMAIL} (Resend)`;
+    case "smtp_sent":
+      return `Auto-emailed to ${FORWARD_EMAIL} (SMTP)`;
+    case "webhook_sent":
+      return `Forwarded to ${FORWARD_EMAIL} (Webhook)`;
+    default:
+      return `Ready to forward to ${FORWARD_EMAIL}`;
+  }
+}
+
+interface CustomerOrderViewProps {
+  defaultName?: string;
+  defaultEmail?: string;
+  onOrderAssetsCreated: (assets: StudioAsset[]) => void;
+  onOpenAssetsInTimeline: (assets: StudioAsset[]) => void;
+}
+
+function buildMailPayload(order: CustomerOrder) {
+  const origin = getApiBaseOrigin() || window.location.origin;
+  const attachments = Array.isArray(order.attachments) ? order.attachments : [];
+  const mediaLines =
+    attachments.length > 0
+      ? attachments
+          .map(
+            (a, idx) =>
+              `${idx + 1}. ${a.name} (${a.type.toUpperCase()}, ${formatBytes(a.sizeBytes)})\n   Asset Link: ${origin}${a.url}`
+          )
+          .join("\n")
+      : "No media files attached.";
+
+  const subject = `[Order ${order.orderId}] ${order.taskTitle} — ${order.customerName}`;
+  const body = [
+    `RUDRA EDITS Customer Editing Task`,
+    `Order ID: ${order.orderId}`,
+    `Customer Name: ${order.customerName}`,
+    `Customer Email: ${order.customerEmail}`,
+    `Category: ${order.editType}`,
+    `Delivery Format: ${order.deliveryFormat}`,
+    ``,
+    `Instructions:`,
+    order.instructions,
+    ``,
+    `Attached Videos / Photos (${attachments.length}):`,
+    mediaLines,
+  ].join("\n");
+
+  const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+    FORWARD_EMAIL
+  )}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  const mailtoUrl = `mailto:${FORWARD_EMAIL}?subject=${encodeURIComponent(
+    subject
+  )}&body=${encodeURIComponent(body)}`;
+
+  return { gmailUrl, mailtoUrl };
+}
+
+export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
+  defaultName = "",
+  defaultEmail = "",
+  onOrderAssetsCreated,
+  onOpenAssetsInTimeline,
+}) => {
+  const [orders, setOrders] = useState<CustomerOrder[]>(() => readCachedOrders());
+  const [loadingOrders, setLoadingOrders] = useState(true);
+  const [ordersLoadError, setOrdersLoadError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState(() => {
+    if (typeof window === "undefined") return "";
+    return new URLSearchParams(window.location.search).get("orderId")?.trim() || "";
+  });
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [lookingUpOrder, setLookingUpOrder] = useState(false);
+
+  const [customerName, setCustomerName] = useState(defaultName);
+  const [customerEmail, setCustomerEmail] = useState(defaultEmail);
+  const [taskTitle, setTaskTitle] = useState("");
+  const [editType, setEditType] = useState("Full Video Edit");
+  const [deliveryFormat, setDeliveryFormat] = useState("4K MP4 (H.264)");
+  const [instructions, setInstructions] = useState("");
+  const [queuedFiles, setQueuedFiles] = useState<File[]>([]);
+  const [filePreviews, setFilePreviews] = useState<Record<string, string>>({});
+  const [isDragging, setIsDragging] = useState(false);
+
+  const [submitProgress, setSubmitProgress] = useState<number | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [queueActionError, setQueueActionError] = useState<string | null>(null);
+  const [latestOrder, setLatestOrder] = useState<CustomerOrder | null>(() => {
+    if (typeof window === "undefined") return null;
+    const cached = readCachedOrders();
+    const urlId = new URLSearchParams(window.location.search)
+      .get("orderId")
+      ?.trim()
+      .toUpperCase();
+    const storedId =
+      urlId ||
+      window.localStorage.getItem(LOCAL_LATEST_ORDER_ID_KEY)?.trim().toUpperCase() ||
+      "";
+    if (!storedId) return null;
+    return cached.find((o) => o.orderId.toUpperCase() === storedId) ?? null;
+  });
+  const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
+  const [resendingOrderId, setResendingOrderId] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const prevDefaultNameRef = useRef(defaultName);
+  const prevDefaultEmailRef = useRef(defaultEmail);
+
+  useEffect(() => {
+    if (defaultName && (!customerName || prevDefaultNameRef.current !== defaultName)) {
+      setCustomerName(defaultName);
+    }
+    prevDefaultNameRef.current = defaultName;
+  }, [defaultName, customerName]);
+
+  useEffect(() => {
+    if (defaultEmail && (!customerEmail || prevDefaultEmailRef.current !== defaultEmail)) {
+      setCustomerEmail(defaultEmail);
+    }
+    prevDefaultEmailRef.current = defaultEmail;
+  }, [defaultEmail, customerEmail]);
+
+  const fetchOrdersList = useCallback(async () => {
+    setLoadingOrders(true);
+    setOrdersLoadError(null);
+    try {
+      const res = await fetch(apiUrl("/api/orders"));
+      if (!res.ok) {
+        throw new Error(`Server returned status ${res.status}`);
+      }
+      const data = (await res.json()) as { orders?: CustomerOrder[] };
+      const serverOrders = Array.isArray(data.orders)
+        ? data.orders.map(normalizeOrder)
+        : [];
+      setOrders((prev) => {
+        const merged =
+          serverOrders.length > 0 ? mergeOrderLists(serverOrders, []) : prev;
+        if (serverOrders.length > 0) {
+          persistCachedOrders(merged);
+        }
+        return serverOrders;
+      });
+      setLatestOrder((prev) => {
+        const urlId = new URLSearchParams(window.location.search)
+          .get("orderId")
+          ?.trim()
+          .toUpperCase();
+        const storedId =
+          urlId ||
+          prev?.orderId ||
+          window.localStorage.getItem(LOCAL_LATEST_ORDER_ID_KEY) ||
+          "";
+        if (!storedId) return prev;
+        const freshMatch = serverOrders.find(
+          (o) => o.orderId.toUpperCase() === storedId.toUpperCase()
+        );
+        return freshMatch ?? prev;
+      });
+    } catch (err) {
+      setOrdersLoadError(
+        err instanceof Error
+          ? `Could not refresh live queue from studio server (${err.message}).`
+          : "Could not refresh live queue from studio server."
+      );
+    } finally {
+      setLoadingOrders(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchOrdersList();
+  }, [fetchOrdersList]);
+
+  useEffect(() => {
+    const nextPreviews: Record<string, string> = {};
+    for (const file of queuedFiles) {
+      if (!isVideoFile(file) && !isAudioFile(file)) {
+        const key = `${file.name}-${file.size}-${file.lastModified}`;
+        nextPreviews[key] = URL.createObjectURL(file);
+      }
+    }
+    setFilePreviews(nextPreviews);
+    return () => {
+      Object.values(nextPreviews).forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [queuedFiles]);
+
+  const appendFiles = (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const rawFiles = Array.from(fileList);
+    const oversized = rawFiles.find((f) => f.size > MAX_FILE_BYTES);
+    if (oversized) {
+      setSubmitError(
+        `"${oversized.name}" exceeds the 512 MB per-file attachment limit.`
+      );
+      return;
+    }
+
+    const validIncoming = rawFiles.filter(isSupportedMediaFile);
+    if (validIncoming.length === 0) {
+      setSubmitError(
+        "Please attach supported video, audio, or photo files (MP4, MOV, WebM, MKV, WAV, MP3, PNG, JPEG, WebP)."
+      );
+      return;
+    }
+
+    if (queuedFiles.length + validIncoming.length > MAX_FILES_PER_ORDER) {
+      setSubmitError(
+        `Up to ${MAX_FILES_PER_ORDER} files can be attached per order. Extra files were trimmed.`
+      );
+    } else {
+      setSubmitError(null);
+    }
+
+    setQueuedFiles((prev) => {
+      const seen = new Set(prev.map((f) => `${f.name}-${f.size}-${f.lastModified}`));
+      const deduped = [...prev];
+      for (const f of validIncoming) {
+        const sig = `${f.name}-${f.size}-${f.lastModified}`;
+        if (!seen.has(sig)) {
+          deduped.push(f);
+          seen.add(sig);
+        }
+      }
+      return deduped.slice(0, MAX_FILES_PER_ORDER);
+    });
+  };
+
+  const handleCopyOrderId = async (orderId: string) => {
+    await copyToClipboard(orderId);
+    setCopiedOrderId(orderId);
+    setTimeout(() => setCopiedOrderId((curr) => (curr === orderId ? null : curr)), 2000);
+  };
+
+  const selectOrderReceipt = useCallback((order: CustomerOrder) => {
+    const normalized = normalizeOrder(order);
+    setLatestOrder(normalized);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(LOCAL_LATEST_ORDER_ID_KEY, normalized.orderId);
+        const url = new URL(window.location.href);
+        url.searchParams.set("orderId", normalized.orderId);
+        window.history.replaceState({}, "", `${url.pathname}${url.search}`);
+      } catch {
+        // Ignore history or storage limits
+      }
+    }
+  }, []);
+
+  const handleLookupOrderId = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const trimmed = searchQuery.trim().toUpperCase();
+    if (!trimmed) {
+      setLookupError(null);
+      return;
+    }
+    setLookupError(null);
+
+    const localMatch = orders.find((o) => o.orderId.toUpperCase() === trimmed);
+    if (localMatch) {
+      selectOrderReceipt(localMatch);
+      return;
+    }
+
+    setLookingUpOrder(true);
+    try {
+      const res = await fetch(apiUrl(`/api/orders/${encodeURIComponent(trimmed)}`));
+      const data = (await res.json()) as { order?: CustomerOrder; error?: string };
+      if (!res.ok || !data.order) {
+        setLookupError(data.error || `Order ID "${trimmed}" was not found.`);
+        return;
+      }
+      const found = normalizeOrder(data.order);
+      setOrders((prev) => {
+        const next = mergeOrderLists([found], prev);
+        persistCachedOrders(next, found.orderId);
+        return next;
+      });
+      selectOrderReceipt(found);
+    } catch {
+      setLookupError(`Unable to verify Order ID "${trimmed}" right now.`);
+    } finally {
+      setLookingUpOrder(false);
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitError(null);
+    setQueueActionError(null);
+
+    const trimmedName = customerName.trim();
+    const trimmedEmail = customerEmail.trim();
+    const trimmedTitle = taskTitle.trim();
+    const trimmedInstructions = instructions.trim();
+
+    if (!trimmedName || !trimmedEmail || !trimmedTitle || !trimmedInstructions) {
+      setSubmitError(
+        "Please complete customer name, email, task title, and editing brief."
+      );
+      return;
+    }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setSubmitError("Please enter a valid customer email address.");
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("customerName", trimmedName);
+    formData.append("customerEmail", trimmedEmail);
+    formData.append("taskTitle", trimmedTitle);
+    formData.append("editType", editType);
+    formData.append("deliveryFormat", deliveryFormat);
+    formData.append("instructions", trimmedInstructions);
+    for (const file of queuedFiles) {
+      formData.append("files", file);
+    }
+
+    setSubmitProgress(0);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", apiUrl("/api/orders"));
+    xhr.timeout = 180_000;
+
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable && evt.total > 0) {
+        setSubmitProgress(Math.round((evt.loaded / evt.total) * 100));
+      }
+    };
+
+    xhr.onload = () => {
+      setSubmitProgress(null);
+      let parsed: { order?: CustomerOrder; error?: string } | null = null;
+      try {
+        parsed = JSON.parse(xhr.responseText) as {
+          order?: CustomerOrder;
+          error?: string;
+        };
+      } catch {
+        parsed = null;
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300 && parsed?.order) {
+        const created = normalizeOrder(parsed.order);
+        setOrders((prev) => {
+          const next = mergeOrderLists([created], prev);
+          persistCachedOrders(next, created.orderId);
+          return next;
+        });
+        selectOrderReceipt(created);
+        if (created.attachments.length > 0) {
+          onOrderAssetsCreated(created.attachments);
+        }
+        setTaskTitle("");
+        setInstructions("");
+        setQueuedFiles([]);
+        setSearchQuery("");
+        setLookupError(null);
+      } else {
+        setSubmitError(
+          parsed?.error ||
+            `Unable to submit task (HTTP ${xhr.status || "error"}). Please try again.`
+        );
+      }
+    };
+
+    xhr.ontimeout = () => {
+      setSubmitProgress(null);
+      setSubmitError(
+        "Order upload timed out. Try smaller files or check your connection."
+      );
+    };
+
+    xhr.onerror = () => {
+      setSubmitProgress(null);
+      setSubmitError("Network error while submitting customer task.");
+    };
+
+    xhr.send(formData);
+  };
+
+  const handleStatusChange = async (orderId: string, status: OrderStatus) => {
+    setQueueActionError(null);
+    const previousOrder = orders.find((o) => o.orderId === orderId);
+    setOrders((prev) =>
+      prev.map((o) => (o.orderId === orderId ? { ...o, status } : o))
+    );
+    setLatestOrder((prev) =>
+      prev && prev.orderId === orderId ? { ...prev, status } : prev
+    );
+
+    try {
+      const res = await fetch(
+        apiUrl(`/api/orders/${encodeURIComponent(orderId)}`),
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status }),
+        }
+      );
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || `Failed to update status (${res.status})`);
+      }
+      const data = (await res.json()) as { order?: CustomerOrder };
+      if (data.order) {
+        const updated = normalizeOrder(data.order);
+        setOrders((prev) => {
+          const next = prev.map((o) =>
+            o.orderId === updated.orderId ? updated : o
+          );
+          persistCachedOrders(next);
+          return next;
+        });
+      }
+    } catch (err) {
+      if (previousOrder) {
+        setOrders((prev) =>
+          prev.map((o) => (o.orderId === orderId ? previousOrder : o))
+        );
+        setLatestOrder((prev) =>
+          prev && prev.orderId === orderId ? previousOrder : prev
+        );
+      }
+      setQueueActionError(
+        err instanceof Error ? err.message : "Could not update order status."
+      );
+    }
+  };
+
+  const handleResendServerEmail = async (orderId: string) => {
+    setResendingOrderId(orderId);
+    setQueueActionError(null);
+    try {
+      const res = await fetch(
+        apiUrl(`/api/orders/${encodeURIComponent(orderId)}/resend`),
+        {
+          method: "POST",
+        }
+      );
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || `Resend failed (${res.status})`);
+      }
+      const data = (await res.json()) as { order?: CustomerOrder };
+      if (data.order) {
+        const updated = normalizeOrder(data.order);
+        setOrders((prev) => {
+          const next = prev.map((o) =>
+            o.orderId === updated.orderId ? updated : o
+          );
+          persistCachedOrders(next);
+          return next;
+        });
+        setLatestOrder((prev) =>
+          prev && prev.orderId === updated.orderId ? updated : prev
+        );
+      }
+    } catch (err) {
+      setQueueActionError(
+        err instanceof Error
+          ? err.message
+          : "Unable to dispatch email for this order."
+      );
+    } finally {
+      setResendingOrderId(null);
+    }
+  };
+
+  const filteredOrders = orders.filter((o) => {
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.trim().toLowerCase();
+    return (
+      o.orderId.toLowerCase().includes(q) ||
+      o.customerName.toLowerCase().includes(q) ||
+      o.taskTitle.toLowerCase().includes(q) ||
+      o.customerEmail.toLowerCase().includes(q)
+    );
+  });
+
+  const studioBackdrop = staticUrl(
+    "/src/assets/images/hero_color_suite_1795585783818.jpg"
+  );
+
+  return (
+    <main className="relative isolate overflow-x-clip min-h-[calc(100vh-3.5rem)] bg-[#05070a] text-[#f5f5f7]">
+      {/* Diffused cinema studio backdrop for iOS dark liquid glass refraction */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 -z-10 overflow-hidden bg-[#05070a]"
+      >
+        <img
+          src={studioBackdrop}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="h-full w-full object-cover scale-105 opacity-32 blur-md saturate-[1.35]"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#05070a]/72 via-[#05070a]/55 to-[#05070a]/94" />
+      </div>
+
+      <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+        {/* Page Header */}
+        <LiquidGlassSurface as="section" innerClassName="p-6 sm:p-8">
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+            <div>
+              <p className="text-xs font-medium text-primary mb-1.5">
+                RUDRA EDITS · Order Desk
+              </p>
+              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#f5f5f7]">
+                Submit Editing Task &amp; Order Dispatch
+              </h1>
+              <p className="text-sm text-[#a1a1aa] mt-1.5 max-w-2xl">
+                Attach raw videos or photos, receive a unique Order ID immediately, and forward your task straight to{" "}
+                <span className="font-mono text-[#f5f5f7]">{FORWARD_EMAIL}</span>.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-2 gap-6 sm:gap-10 shrink-0">
+              <div>
+                <p className="text-xs text-[#a1a1aa]">Dispatch Target</p>
+                <p className="font-mono text-xs sm:text-sm font-semibold mt-0.5 text-[#f5f5f7]">
+                  {FORWARD_EMAIL}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-[#a1a1aa]">Logged Orders</p>
+                <p className="font-mono text-lg font-semibold tabular-nums mt-0.5 text-[#f5f5f7]">
+                  {orders.length}
+                </p>
+              </div>
+            </div>
+          </div>
+        </LiquidGlassSurface>
+
+        {/* Main Split: Intake Form + Confirmation / Queue */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+          {/* Left: iOS Dark Liquid Glass Task Submission Form */}
+          <LiquidGlassSurface
+            as="section"
+            className="lg:col-span-6"
+            innerClassName="p-6 sm:p-8"
+          >
+            <form onSubmit={handleSubmit} noValidate className="space-y-5">
+              <div className="flex items-center justify-between border-b border-white/[0.08] pb-4">
+                <div>
+                  <h2 className="font-display text-lg font-semibold text-[#f5f5f7]">
+                    New Customer Task
+                  </h2>
+                  <p className="text-xs text-[#a1a1aa] mt-0.5">
+                    Generates a tracked Order ID and forwards media to {FORWARD_EMAIL}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[#e5e5ea]">
+                    Customer Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="Aarav Mehta"
+                    className="w-full rounded-xl bg-white/[0.06] px-3.5 py-2.5 text-sm text-[#f5f5f7] placeholder:text-[#8e8e93] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[#e5e5ea]">
+                    Customer Email
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={customerEmail}
+                    onChange={(e) => setCustomerEmail(e.target.value)}
+                    placeholder="client@example.com"
+                    className="w-full rounded-xl bg-white/[0.06] px-3.5 py-2.5 text-sm text-[#f5f5f7] placeholder:text-[#8e8e93] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[#e5e5ea]">
+                  Task Title
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={taskTitle}
+                  onChange={(e) => setTaskTitle(e.target.value)}
+                  placeholder="60s Car Launch Reel — Color Grade & Sound Mix"
+                  className="w-full rounded-xl bg-white/[0.06] px-3.5 py-2.5 text-sm text-[#f5f5f7] placeholder:text-[#8e8e93] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[#e5e5ea]">
+                    Editing Scope
+                  </label>
+                  <select
+                    value={editType}
+                    onChange={(e) => setEditType(e.target.value)}
+                    className="w-full rounded-xl bg-white/[0.06] px-3.5 py-2.5 text-sm text-[#f5f5f7] [color-scheme:dark] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50"
+                  >
+                    <option value="Full Video Edit" className="bg-[#121318] text-[#f5f5f7]">Full Video Edit</option>
+                    <option value="Color Grading (DaVinci)" className="bg-[#121318] text-[#f5f5f7]">Color Grading (DaVinci)</option>
+                    <option value="VFX & Motion (After Effects)" className="bg-[#121318] text-[#f5f5f7]">VFX &amp; Motion (After Effects)</option>
+                    <option value="Photo Retouching" className="bg-[#121318] text-[#f5f5f7]">Photo Retouching</option>
+                    <option value="Reels & Shorts Cut" className="bg-[#121318] text-[#f5f5f7]">Reels &amp; Shorts Cut</option>
+                  </select>
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-[#e5e5ea]">
+                    Delivery Format
+                  </label>
+                  <select
+                    value={deliveryFormat}
+                    onChange={(e) => setDeliveryFormat(e.target.value)}
+                    className="w-full rounded-xl bg-white/[0.06] px-3.5 py-2.5 text-sm text-[#f5f5f7] [color-scheme:dark] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50"
+                  >
+                    <option value="4K MP4 (H.264)" className="bg-[#121318] text-[#f5f5f7]">4K MP4 (H.264)</option>
+                    <option value="ProRes 422 HQ" className="bg-[#121318] text-[#f5f5f7]">ProRes 422 HQ</option>
+                    <option value="1080p Vertical 9:16" className="bg-[#121318] text-[#f5f5f7]">1080p Vertical 9:16</option>
+                    <option value="High-Res JPEG / PNG" className="bg-[#121318] text-[#f5f5f7]">High-Res JPEG / PNG</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[#e5e5ea]">
+                  Editing Brief &amp; Notes
+                </label>
+                <textarea
+                  rows={4}
+                  required
+                  value={instructions}
+                  onChange={(e) => setInstructions(e.target.value)}
+                  placeholder="Describe cut pacing, music cues, LUT preferences, or specific photo retouching instructions..."
+                  className="w-full rounded-xl bg-white/[0.06] p-3.5 text-sm text-[#f5f5f7] placeholder:text-[#8e8e93] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50 resize-none"
+                />
+              </div>
+
+              {/* Video, Audio & Photo Upload Box */}
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-[#e5e5ea]">
+                  Attach Videos, Audio, or Photos (up to 12 files)
+                </label>
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDragging(true);
+                  }}
+                  onDragLeave={() => setIsDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDragging(false);
+                    appendFiles(e.dataTransfer.files);
+                  }}
+                  className={`rounded-[18px] border border-dashed p-5 transition-colors ${
+                    isDragging
+                      ? "border-primary bg-primary/10"
+                      : "border-white/[0.14] bg-white/[0.03] hover:border-white/[0.24]"
+                  }`}
+                >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept="video/*,image/*,audio/*,.mov,.mkv,.r3d,.braw,.heic,.dng"
+                    className="hidden"
+                    onChange={(e) => {
+                      appendFiles(e.target.files);
+                      e.target.value = "";
+                    }}
+                  />
+
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="h-9 w-9 rounded-xl bg-white/[0.07] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] flex items-center justify-center shrink-0">
+                        <Upload className="h-4 w-4 text-primary" />
+                      </div>
+                      <div>
+                        <p className="text-xs font-medium text-[#f5f5f7]">
+                          Drop MP4, MOV, WebM, WAV, PNG, or JPEG files
+                        </p>
+                        <p className="text-[11px] text-[#a1a1aa]">
+                          Stored in Cloud Vault and attached to your Order ID
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="px-3.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Choose Media
+                    </button>
+                  </div>
+
+                  {queuedFiles.length > 0 && (
+                    <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {queuedFiles.map((file, idx) => {
+                        const key = `${file.name}-${file.size}-${file.lastModified}`;
+                        const previewUrl = filePreviews[key];
+                        const isVideo = isVideoFile(file);
+                        const isAudio = isAudioFile(file);
+                        return (
+                          <div
+                            key={`${key}-${idx}`}
+                            className="flex items-center gap-2.5 rounded-xl bg-white/[0.06] p-2 shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)]"
+                          >
+                            <div className="h-10 w-14 rounded-lg overflow-hidden bg-black/50 shrink-0 flex items-center justify-center">
+                              {isVideo ? (
+                                <Film className="h-4 w-4 text-primary" />
+                              ) : isAudio ? (
+                                <Music className="h-4 w-4 text-primary" />
+                              ) : previewUrl ? (
+                                <img
+                                  src={previewUrl}
+                                  alt={file.name}
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <ImageIcon className="h-4 w-4 text-primary" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-medium text-[#f5f5f7] truncate">
+                                {file.name}
+                              </p>
+                              <p className="font-mono text-[10px] text-[#a1a1aa] tabular-nums">
+                                {formatBytes(file.size)}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setQueuedFiles((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              aria-label={`Remove ${file.name}`}
+                              className="p-1 text-[#8e8e93] hover:text-red-400 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {submitProgress !== null && (
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-xs font-mono text-[#a1a1aa] tabular-nums">
+                    <span>
+                      {submitProgress >= 100
+                        ? "Saving order & generating Order ID..."
+                        : "Uploading media & preparing order..."}
+                    </span>
+                    <span>{submitProgress}%</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                    <div
+                      className="h-full bg-primary transition-all duration-150"
+                      style={{ width: `${submitProgress}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {submitError && (
+                <p
+                  role="alert"
+                  className="rounded-xl bg-red-500/15 px-3.5 py-2.5 text-xs font-medium text-red-300"
+                >
+                  {submitError}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={submitProgress !== null}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground shadow-[0_6px_18px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <Send className="h-4 w-4" />
+                <span>
+                  {submitProgress !== null
+                    ? "Submitting Task..."
+                    : "Submit Task & Generate Order ID"}
+                </span>
+              </button>
+            </form>
+          </LiquidGlassSurface>
+
+          {/* Right: Order Confirmation Receipt + Tracked Queue */}
+          <div className="lg:col-span-6 space-y-6">
+            {latestOrder && (
+              <LiquidGlassSurface
+                radiusClass="rounded-[24px]"
+                innerClassName="p-6 sm:p-7 space-y-5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div>
+                    <p className="text-xs font-medium text-primary">
+                      Task Logged · Order Confirmed
+                    </p>
+                    <div className="flex items-center gap-3 mt-1">
+                      <span className="font-mono text-2xl sm:text-3xl font-bold tracking-tight tabular-nums text-[#f5f5f7]">
+                        {latestOrder.orderId}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyOrderId(latestOrder.orderId)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] px-2.5 py-1 text-xs font-medium text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] cursor-pointer"
+                      >
+                        {copiedOrderId === latestOrder.orderId ? (
+                          <>
+                            <Check className="h-3.5 w-3.5 text-emerald-400" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3.5 w-3.5" />
+                            <span>Copy ID</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <span className="font-mono text-xs text-[#a1a1aa]">
+                    {formatDispatchLabel(latestOrder.emailDispatchStatus)}
+                  </span>
+                </div>
+
+                <p className="text-xs sm:text-sm text-[#a1a1aa] leading-relaxed">
+                  Your task <strong className="text-[#f5f5f7]">{latestOrder.taskTitle}</strong> and{" "}
+                  {latestOrder.attachments.length} uploaded asset(s) are stored in Rudra Cloud Vault under Order ID{" "}
+                  <span className="font-mono text-[#f5f5f7]">{latestOrder.orderId}</span>.
+                </p>
+
+                {latestOrder.dispatchNote && (
+                  <p className="text-xs text-[#a1a1aa] rounded-xl bg-white/[0.05] px-3.5 py-2.5 shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)]">
+                    {latestOrder.dispatchNote}
+                    {latestOrder.lastDispatchedAt && (
+                      <span className="block font-mono text-[11px] mt-1 tabular-nums text-[#8e8e93]">
+                        Last dispatched: {new Date(latestOrder.lastDispatchedAt).toLocaleString()}
+                      </span>
+                    )}
+                  </p>
+                )}
+
+                {(() => {
+                  const { gmailUrl, mailtoUrl } = buildMailPayload(latestOrder);
+                  const isResending = resendingOrderId === latestOrder.orderId;
+                  return (
+                    <div className="flex flex-wrap gap-2.5">
+                      <button
+                        type="button"
+                        disabled={isResending}
+                        onClick={() => handleResendServerEmail(latestOrder.orderId)}
+                        className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-primary-foreground shadow-[0_4px_14px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${isResending ? "animate-spin" : ""}`} />
+                        <span>{isResending ? "Dispatching..." : "Resend via Server"}</span>
+                      </button>
+                      <a
+                        href={gmailUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors"
+                      >
+                        <Mail className="h-3.5 w-3.5" />
+                        <span>Forward via Gmail</span>
+                      </a>
+                      <a
+                        href={mailtoUrl}
+                        className="inline-flex items-center gap-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors"
+                      >
+                        <span>Open Mail App</span>
+                      </a>
+                      {latestOrder.attachments.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenAssetsInTimeline(latestOrder.attachments)}
+                          className="inline-flex items-center gap-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>Load Media to Timeline</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
+              </LiquidGlassSurface>
+            )}
+
+            {/* Customer Orders Lookup & Dispatch List */}
+            <LiquidGlassSurface
+              as="section"
+              radiusClass="rounded-[24px]"
+              innerClassName="p-6 space-y-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-base font-semibold text-[#f5f5f7]">
+                    Customer Order Queue
+                  </h2>
+                  <p className="text-xs text-[#a1a1aa]">
+                    Track submitted tasks by Order ID or forward media to {FORWARD_EMAIL}
+                  </p>
+                </div>
+                <form
+                  onSubmit={handleLookupOrderId}
+                  className="flex items-center gap-1.5 w-full sm:w-auto"
+                >
+                  <div className="relative flex-1 sm:w-52">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#8e8e93]" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => {
+                        setSearchQuery(e.target.value);
+                        if (lookupError) setLookupError(null);
+                      }}
+                      placeholder="Find or verify Order ID..."
+                      className="w-full rounded-xl bg-white/[0.06] pl-8 pr-3 py-1.5 text-xs text-[#f5f5f7] placeholder:text-[#8e8e93] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-1 focus:ring-primary/60"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={lookingUpOrder}
+                    className="rounded-xl bg-white/[0.08] hover:bg-white/[0.14] px-3 py-1.5 text-xs font-medium text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                  >
+                    {lookingUpOrder ? "Finding..." : "Lookup"}
+                  </button>
+                </form>
+              </div>
+
+              {lookupError && (
+                <p className="rounded-xl bg-red-500/15 px-3 py-2 text-xs text-red-300">
+                  {lookupError}
+                </p>
+              )}
+
+              {ordersLoadError && (
+                <div className="flex items-center justify-between gap-3 rounded-xl bg-white/[0.05] px-3 py-2 text-xs text-[#a1a1aa]">
+                  <span>{ordersLoadError}</span>
+                  <button
+                    type="button"
+                    onClick={fetchOrdersList}
+                    className="font-medium text-primary hover:underline shrink-0 cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              {queueActionError && (
+                <p className="rounded-xl bg-red-500/15 px-3 py-2 text-xs text-red-300">
+                  {queueActionError}
+                </p>
+              )}
+
+              {loadingOrders ? (
+                <p className="text-xs text-[#a1a1aa] py-8 text-center">
+                  Loading orders...
+                </p>
+              ) : filteredOrders.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-white/[0.12] bg-white/[0.02] p-8 text-center">
+                  <p className="text-sm font-medium text-[#f5f5f7]">
+                    {searchQuery.trim()
+                      ? `No submitted tasks matching "${searchQuery.trim()}"`
+                      : "No customer tasks submitted yet"}
+                  </p>
+                  <p className="text-xs text-[#a1a1aa] mt-1">
+                    {searchQuery.trim()
+                      ? "Check the Order ID spelling (e.g. RDR-261127-XXXX) or click Lookup to query the studio server."
+                      : "Submit a task on the left with your videos or photos to generate an Order ID."}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
+                  {filteredOrders.map((order) => {
+                    const { gmailUrl } = buildMailPayload(order);
+                    const isSelectedReceipt = latestOrder?.orderId === order.orderId;
+                    return (
+                      <div
+                        key={order.orderId}
+                        className={`rounded-2xl bg-white/[0.05] hover:bg-white/[0.075] p-4 space-y-3 transition-colors shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] ${
+                          isSelectedReceipt ? "ring-1 ring-primary/65" : ""
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => selectOrderReceipt(order)}
+                              className="font-mono text-sm font-bold tabular-nums text-primary hover:underline cursor-pointer"
+                              title="Show order receipt card"
+                            >
+                              {order.orderId}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyOrderId(order.orderId)}
+                              title="Copy Order ID"
+                              className="p-1 rounded text-[#8e8e93] hover:text-white cursor-pointer"
+                            >
+                              {copiedOrderId === order.orderId ? (
+                                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
+
+                          <select
+                            value={order.status}
+                            onChange={(e) =>
+                              handleStatusChange(
+                                order.orderId,
+                                e.target.value as OrderStatus
+                              )
+                            }
+                            aria-label={`Order status for ${order.orderId}`}
+                            className="rounded-lg bg-white/[0.08] px-2.5 py-1 text-xs font-medium text-[#f5f5f7] [color-scheme:dark] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.09)] focus:outline-none"
+                          >
+                            <option value="Queued" className="bg-[#121318] text-[#f5f5f7]">Queued</option>
+                            <option value="In Progress" className="bg-[#121318] text-[#f5f5f7]">In Progress</option>
+                            <option value="Completed" className="bg-[#121318] text-[#f5f5f7]">Completed</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <h3 className="text-sm font-semibold text-[#f5f5f7]">
+                            {order.taskTitle}
+                          </h3>
+                          <p className="text-xs text-[#a1a1aa] mt-0.5">
+                            {order.customerName} · {order.customerEmail} · {order.editType}
+                          </p>
+                          <p className="text-xs text-[#a1a1aa] mt-2 line-clamp-2">
+                            {order.instructions}
+                          </p>
+                        </div>
+
+                        {order.attachments.length > 0 && (
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            {order.attachments.map((att) => (
+                              <a
+                                key={att.id}
+                                href={mediaUrl(att.url)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] px-2.5 py-1 text-[11px] font-mono text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] transition-colors"
+                              >
+                                {att.type === "video" ? (
+                                  <Film className="h-3 w-3 text-primary" />
+                                ) : att.type === "audio" ? (
+                                  <Music className="h-3 w-3 text-primary" />
+                                ) : (
+                                  <ImageIcon className="h-3 w-3 text-primary" />
+                                )}
+                                <span className="max-w-[140px] truncate">{att.name}</span>
+                              </a>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-white/[0.08]">
+                          <div className="flex flex-wrap items-center gap-3">
+                            <span className="font-mono text-[11px] text-[#a1a1aa]">
+                              {formatDispatchLabel(order.emailDispatchStatus)}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={resendingOrderId === order.orderId}
+                              onClick={() => handleResendServerEmail(order.orderId)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline cursor-pointer disabled:opacity-60"
+                            >
+                              <RefreshCw
+                                className={`h-3 w-3 ${
+                                  resendingOrderId === order.orderId ? "animate-spin" : ""
+                                }`}
+                              />
+                              <span>
+                                {resendingOrderId === order.orderId
+                                  ? "Sending..."
+                                  : "Resend via Server"}
+                              </span>
+                            </button>
+                            <a
+                              href={gmailUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[#a1a1aa] hover:text-white hover:underline"
+                            >
+                              <Mail className="h-3 w-3" />
+                              <span>Gmail</span>
+                            </a>
+                          </div>
+
+                          {order.attachments.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenAssetsInTimeline(order.attachments)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[#f5f5f7] hover:text-primary cursor-pointer"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              <span>Open in Timeline</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </LiquidGlassSurface>
+          </div>
+        </div>
+      </div>
+    </main>
+  );
+};

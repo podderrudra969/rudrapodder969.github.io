@@ -1,0 +1,6 @@
+{
+  "name": "Rudra Studio",
+  "description": "Collaborative cloud video editing suite with real-time WebSocket timelines and high-resolution project asset storage.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
