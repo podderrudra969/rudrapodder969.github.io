@@ -500,6 +500,8 @@ export const CloudVaultView: React.FC<CloudVaultViewProps> = ({
                                 src={`${mediaUrl(asset.url)}#t=0.5`}
                                 muted
                                 playsInline
+                                controlsList="nodownload"
+                                onContextMenu={(e) => e.preventDefault()}
                                 preload="metadata"
                                 className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                               />
@@ -620,13 +622,22 @@ export const CloudVaultView: React.FC<CloudVaultViewProps> = ({
                     key={selectedAsset.id}
                     src={mediaUrl(selectedAsset.url)}
                     controls
+                    controlsList="nodownload"
+                    onContextMenu={(e) => e.preventDefault()}
                     autoPlay
                     playsInline
                     className="h-full w-full object-contain"
                   />
                 ) : selectedAsset.type === "audio" ? (
                   <div className="p-4 w-full">
-                    <audio key={selectedAsset.id} src={mediaUrl(selectedAsset.url)} controls className="w-full" />
+                    <audio
+                      key={selectedAsset.id}
+                      src={mediaUrl(selectedAsset.url)}
+                      controls
+                      controlsList="nodownload"
+                      onContextMenu={(e) => e.preventDefault()}
+                      className="w-full"
+                    />
                   </div>
                 ) : (
                   <img

@@ -790,21 +790,23 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
                   onClick={() => handlePlayPlateVideo(video.id)}
                 >
                   <div className={`sanctuary-card-fr ${isVideoPlaying ? "is-playing" : ""}`}>
-                    <video
-                      ref={(el) => {
-                        plateVideoRefs.current[video.id] = el;
-                      }}
-                      src={`${mediaUrl(video.url)}#t=0.5`}
-                      controls={isVideoPlaying}
-                      playsInline
-                      loop
-                      preload="metadata"
-                      onPlay={() => setPlayingVideoId(video.id)}
-                      onPause={() =>
-                        setPlayingVideoId((prev) => (prev === video.id ? null : prev))
-                      }
-                      className="sanctuary-card-video"
-                    />
+                      <video
+                        ref={(el) => {
+                          plateVideoRefs.current[video.id] = el;
+                        }}
+                        src={`${mediaUrl(video.url)}#t=0.5`}
+                        controls={isVideoPlaying}
+                        controlsList="nodownload"
+                        onContextMenu={(e) => e.preventDefault()}
+                        playsInline
+                        loop
+                        preload="metadata"
+                        onPlay={() => setPlayingVideoId(video.id)}
+                        onPause={() =>
+                          setPlayingVideoId((prev) => (prev === video.id ? null : prev))
+                        }
+                        className="sanctuary-card-video"
+                      />
                     <div className="sanctuary-card-play" aria-hidden="true">
                       <span>
                         <Play className="h-5 w-5 fill-current translate-x-[1px]" />
@@ -885,6 +887,8 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
                         }}
                         src={`${mediaUrl(video.url)}#t=0.5`}
                         controls={isVideoPlaying}
+                        controlsList="nodownload"
+                        onContextMenu={(e) => e.preventDefault()}
                         playsInline
                         loop
                         preload="metadata"
