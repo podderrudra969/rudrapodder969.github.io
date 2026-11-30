@@ -10,6 +10,7 @@ import { LandingView } from "./components/LandingView";
 import { EditorWorkspace } from "./components/EditorWorkspace";
 import { CloudVaultView } from "./components/CloudVaultView";
 import { CustomerOrderView } from "./components/CustomerOrderView";
+import { CustomerReviewsView } from "./components/CustomerReviewsView";
 import { SupportView } from "./components/SupportView";
 import { NotFoundView } from "./components/NotFoundView";
 import { AuthModal } from "./components/AuthModal";
@@ -25,7 +26,23 @@ import {
   type StudioUserProfile,
 } from "./lib/firebase";
 import { BottomAccessDock } from "@/components/ui/bottom-access-dock";
+import { LiquidGlassSurface } from "@/components/ui/liquid-glass-surface";
+import { Lock } from "lucide-react";
 import type { StudioAsset, TimelineClip } from "./types/studio";
+
+const PROTECTED_SERVICE_ROUTES = new Set<StudioRoute>([
+  "editor",
+  "vault",
+  "orders",
+  "reviews",
+]);
+
+const SERVICE_ROUTE_LABELS: Partial<Record<StudioRoute, string>> = {
+  editor: "Live Timeline",
+  vault: "Cloud Vault",
+  orders: "Order Desk",
+  reviews: "Customer Reviews",
+};
 
 function getInitialRoomId(): string {
   const params = new URLSearchParams(window.location.search);
@@ -68,6 +85,7 @@ function getInitialRoute(): StudioRoute {
     if (view === "editor" || view === "timeline" || view === "live") return "editor";
     if (view === "vault") return "vault";
     if (view === "orders" || view === "order" || view === "submit") return "orders";
+    if (view === "reviews" || view === "review") return "reviews";
     if (view === "support") return "support";
     return "not-found";
   }
@@ -102,6 +120,9 @@ function getInitialRoute(): StudioRoute {
   ) {
     return "orders";
   }
+  if (normalizedPath === "/reviews" || normalizedPath === "/review") {
+    return "reviews";
+  }
   if (normalizedPath === "/support") {
     return "support";
   }
@@ -113,10 +134,28 @@ export default function App() {
   const [roomId, setRoomId] = useState<string>(getInitialRoomId);
   const roomIdRef = useRef<string>(roomId);
   roomIdRef.current = roomId;
-  const [isDark, setIsDark] = useState<boolean>(true);
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return window.localStorage.getItem("rudra_theme_mode") === "dark";
+    } catch {
+      return false;
+    }
+  });
   const [userProfile, setUserProfile] = useState<StudioUserProfile | null>(null);
+  const userProfileRef = useRef<StudioUserProfile | null>(null);
+  userProfileRef.current = userProfile;
   const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const authLoadingRef = useRef<boolean>(true);
+  authLoadingRef.current = authLoading;
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [requiredServiceLabel, setRequiredServiceLabel] = useState<string | null>(null);
+  const [pendingService, setPendingService] = useState<{
+    route: StudioRoute;
+    room?: string;
+  } | null>(null);
+  const pendingServiceRef = useRef<{ route: StudioRoute; room?: string } | null>(null);
+  pendingServiceRef.current = pendingService;
   const [overviewScrollProgress, setOverviewScrollProgress] = useState<number>(0);
 
   const {
@@ -141,17 +180,21 @@ export default function App() {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) {
+        userProfileRef.current = null;
         setUserProfile(null);
+        authLoadingRef.current = false;
         setAuthLoading(false);
         return;
       }
       try {
         const profile = await loadOrCreateUserProfile(fbUser);
+        userProfileRef.current = profile;
         setUserProfile(profile);
         updateLocalUserProfile(profile.displayName, profile.studioRole);
       } catch (err) {
         console.error("Failed to sync user profile:", err);
       } finally {
+        authLoadingRef.current = false;
         setAuthLoading(false);
       }
     });
@@ -165,6 +208,11 @@ export default function App() {
     } else {
       root.classList.remove("dark");
     }
+    try {
+      window.localStorage.setItem("rudra_theme_mode", isDark ? "dark" : "light");
+    } catch {
+      // Ignore storage access restrictions
+    }
   }, [isDark]);
 
   useEffect(() => {
@@ -176,52 +224,98 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  const navigateTo = useCallback((nextRoute: StudioRoute, targetRoom?: string) => {
-    if (nextRoute === "not-found") {
-      setRoute("not-found");
-      return;
-    }
-    const cleanRoom = targetRoom
-      ? targetRoom.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) || "obsidian-cut"
-      : roomIdRef.current;
-    if (targetRoom) {
-      setRoomId(cleanRoom);
-    }
-    setRoute(nextRoute);
-    if (nextRoute !== "overview") {
-      setOverviewScrollProgress(0);
-    }
-    if (isRelativeAssetDeployment()) {
-      const currentPath = window.location.pathname || "/";
+  const commitRouteNavigation = useCallback(
+    (nextRoute: StudioRoute, targetRoom?: string) => {
+      if (nextRoute === "not-found") {
+        setRoute("not-found");
+        return;
+      }
+      const cleanRoom = targetRoom
+        ? targetRoom.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) || "obsidian-cut"
+        : roomIdRef.current;
+      if (targetRoom) {
+        setRoomId(cleanRoom);
+      }
+      setRoute(nextRoute);
+      if (nextRoute !== "overview") {
+        setOverviewScrollProgress(0);
+      }
+      if (isRelativeAssetDeployment()) {
+        const currentPath = window.location.pathname || "/";
+        const nextUrl =
+          nextRoute === "overview"
+            ? currentPath
+            : nextRoute === "editor"
+              ? `${currentPath}?view=editor&room=${encodeURIComponent(cleanRoom)}`
+              : `${currentPath}?view=${nextRoute}`;
+        if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+          window.history.pushState({}, "", nextUrl);
+        }
+        return;
+      }
+      const basePrefix = getBasePrefix();
       const nextUrl =
         nextRoute === "overview"
-          ? currentPath
+          ? `${basePrefix}/`
           : nextRoute === "editor"
-            ? `${currentPath}?view=editor&room=${encodeURIComponent(cleanRoom)}`
-            : `${currentPath}?view=${nextRoute}`;
+            ? `${basePrefix}/editor?room=${encodeURIComponent(cleanRoom)}`
+            : `${basePrefix}/${nextRoute}`;
       if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
         window.history.pushState({}, "", nextUrl);
       }
-      return;
+    },
+    []
+  );
+
+  const navigateTo = useCallback(
+    (nextRoute: StudioRoute, targetRoom?: string) => {
+      if (
+        PROTECTED_SERVICE_ROUTES.has(nextRoute) &&
+        !userProfileRef.current
+      ) {
+        setPendingService({ route: nextRoute, room: targetRoom });
+        setRequiredServiceLabel(
+          SERVICE_ROUTE_LABELS[nextRoute] ?? "Studio Services"
+        );
+        setAuthModalOpen(true);
+        return;
+      }
+      setPendingService(null);
+      setRequiredServiceLabel(null);
+      commitRouteNavigation(nextRoute, targetRoom);
+    },
+    [commitRouteNavigation]
+  );
+
+  useEffect(() => {
+    if (!authLoading && !userProfile && PROTECTED_SERVICE_ROUTES.has(route)) {
+      setPendingService({ route, room: roomIdRef.current });
+      setRequiredServiceLabel(SERVICE_ROUTE_LABELS[route] ?? "Studio Services");
+      setAuthModalOpen(true);
     }
-    const basePrefix = getBasePrefix();
-    const nextUrl =
-      nextRoute === "overview"
-        ? `${basePrefix}/`
-        : nextRoute === "editor"
-          ? `${basePrefix}/editor?room=${encodeURIComponent(cleanRoom)}`
-          : `${basePrefix}/${nextRoute}`;
-    if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
-      window.history.pushState({}, "", nextUrl);
+  }, [authLoading, userProfile, route]);
+
+  useEffect(() => {
+    if (userProfile && pendingServiceRef.current) {
+      const target = pendingServiceRef.current;
+      setPendingService(null);
+      setRequiredServiceLabel(null);
+      setAuthModalOpen(false);
+      commitRouteNavigation(target.route, target.room);
     }
-  }, []);
+  }, [userProfile, commitRouteNavigation]);
 
   const openOverview = useCallback(() => navigateTo("overview"), [navigateTo]);
   const openEditor = useCallback(() => navigateTo("editor"), [navigateTo]);
   const openVault = useCallback(() => navigateTo("vault"), [navigateTo]);
   const openOrders = useCallback(() => navigateTo("orders"), [navigateTo]);
+  const openReviews = useCallback(() => navigateTo("reviews"), [navigateTo]);
   const openSupport = useCallback(() => navigateTo("support"), [navigateTo]);
-  const openAuthModal = useCallback(() => setAuthModalOpen(true), []);
+  const openAuthModal = useCallback(() => {
+    setRequiredServiceLabel(null);
+    setPendingService(null);
+    setAuthModalOpen(true);
+  }, []);
   const handleGoBack = useCallback(() => {
     if (window.history.length > 1) {
       window.history.back();
@@ -286,11 +380,19 @@ export default function App() {
     navigateTo("editor");
   };
 
-  const handleGoogleSignIn = async () => {
+  const handleGoogleSignIn = async (): Promise<StudioUserProfile> => {
     const fbUser = await signInWithGoogle();
     const profile = await loadOrCreateUserProfile(fbUser);
+    userProfileRef.current = profile;
     setUserProfile(profile);
     updateLocalUserProfile(profile.displayName, profile.studioRole);
+    const queued = pendingServiceRef.current;
+    if (queued) {
+      setPendingService(null);
+      setRequiredServiceLabel(null);
+      commitRouteNavigation(queued.route, queued.room);
+    }
+    return profile;
   };
 
   const handleUpdateAuthProfile = async (
@@ -305,14 +407,23 @@ export default function App() {
       userProfile.photoURL
     );
     const next = { ...userProfile, displayName, studioRole };
+    userProfileRef.current = next;
     setUserProfile(next);
     updateLocalUserProfile(displayName, studioRole);
   };
 
   const handleSignOut = async () => {
     await signOutStudio();
+    userProfileRef.current = null;
     setUserProfile(null);
+    setPendingService(null);
+    setRequiredServiceLabel(null);
+    if (PROTECTED_SERVICE_ROUTES.has(route)) {
+      commitRouteNavigation("overview");
+    }
   };
+
+  const isServiceLocked = PROTECTED_SERVICE_ROUTES.has(route) && !userProfile;
 
   return (
     <ErrorBoundary>
@@ -326,6 +437,8 @@ export default function App() {
         <TopNav
           activeRoute={route}
           userProfile={userProfile}
+          isDark={isDark}
+          onThemeChange={setIsDark}
           onNavigate={navigateTo}
           onAuthAction={openAuthModal}
         />
@@ -338,12 +451,75 @@ export default function App() {
           onOpenEditor={openEditor}
           onOpenVault={openVault}
           onOpenOrders={openOrders}
+          onOpenReviews={openReviews}
           onOpenSupport={openSupport}
           onScrollProgressChange={setOverviewScrollProgress}
         />
       )}
 
-      {route === "editor" && (
+      {isServiceLocked && (
+        <main className="min-h-[calc(100vh-3.5rem)] flex items-center justify-center bg-[#e9eff6] dark:bg-[#05070a] px-4 py-12 transition-colors duration-200">
+          <LiquidGlassSurface
+            as="section"
+            radiusClass="rounded-[24px]"
+            className="w-full max-w-md"
+            innerClassName="p-7 sm:p-8 text-center space-y-5"
+          >
+            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-[14px] bg-slate-900/[0.06] dark:bg-white/[0.08] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.12)]">
+              <Lock className="h-5 w-5 text-slate-800 dark:text-[#f5f5f7]" />
+            </div>
+            {authLoading ? (
+              <div className="space-y-2">
+                <h1 className="font-display text-xl font-semibold text-slate-900 dark:text-[#f5f5f7]">
+                  Checking Studio Session
+                </h1>
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-[#a1a1aa]">
+                  Verifying your account before opening {SERVICE_ROUTE_LABELS[route] ?? "this service"}...
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="space-y-2">
+                  <h1 className="font-display text-xl font-semibold text-slate-900 dark:text-[#f5f5f7]">
+                    Sign in first
+                  </h1>
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-[#a1a1aa] leading-relaxed">
+                    Sign in with your Google account to unlock{" "}
+                    <span className="font-medium text-slate-900 dark:text-[#f5f5f7]">
+                      {SERVICE_ROUTE_LABELS[route] ?? "Studio Services"}
+                    </span>{" "}
+                    and every feature on RUDRA EDITS.
+                  </p>
+                </div>
+                <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRequiredServiceLabel(
+                        SERVICE_ROUTE_LABELS[route] ?? "Studio Services"
+                      );
+                      setPendingService({ route, room: roomIdRef.current });
+                      setAuthModalOpen(true);
+                    }}
+                    className="w-full sm:w-auto rounded-[14px] bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-100 px-5 py-2.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                  >
+                    Sign In with Google
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => commitRouteNavigation("overview")}
+                    className="w-full sm:w-auto rounded-[14px] bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs sm:text-sm font-medium text-slate-700 dark:text-[#d4d4d8] transition-colors cursor-pointer"
+                  >
+                    Back to Overview
+                  </button>
+                </div>
+              </>
+            )}
+          </LiquidGlassSurface>
+        </main>
+      )}
+
+      {!isServiceLocked && route === "editor" && (
         roomState ? (
           <EditorWorkspace
             roomState={roomState}
@@ -372,7 +548,7 @@ export default function App() {
         )
       )}
 
-      {route === "vault" && (
+      {!isServiceLocked && route === "vault" && (
         <CloudVaultView
           assets={roomState?.assets ?? []}
           uploaderName={localUser.name}
@@ -382,7 +558,7 @@ export default function App() {
         />
       )}
 
-      {route === "orders" && (
+      {!isServiceLocked && route === "orders" && (
         <CustomerOrderView
           defaultName={userProfile?.displayName ?? ""}
           defaultEmail={userProfile?.email ?? ""}
@@ -428,11 +604,20 @@ export default function App() {
         />
       )}
 
+      {!isServiceLocked && route === "reviews" && (
+        <CustomerReviewsView
+          userProfile={userProfile}
+          onRequireSignIn={handleGoogleSignIn}
+          onOpenOrders={openOrders}
+        />
+      )}
+
       {route === "support" && (
         <SupportView
           onOpenOrders={openOrders}
           onOpenEditor={openEditor}
           onOpenVault={openVault}
+          onOpenReviews={openReviews}
         />
       )}
 
@@ -445,6 +630,7 @@ export default function App() {
           onOpenVault={openVault}
           onOpenOrders={openOrders}
           onOpenSupport={openSupport}
+          onOpenReviews={openReviews}
         />
       )}
 
@@ -458,8 +644,17 @@ export default function App() {
           open={authModalOpen}
           userProfile={userProfile}
           authLoading={authLoading}
-          onClose={() => setAuthModalOpen(false)}
-          onGoogleSignIn={handleGoogleSignIn}
+          requiredServiceLabel={requiredServiceLabel}
+          onClose={() => {
+            setAuthModalOpen(false);
+            if (!PROTECTED_SERVICE_ROUTES.has(route)) {
+              setPendingService(null);
+              setRequiredServiceLabel(null);
+            }
+          }}
+          onGoogleSignIn={async () => {
+            await handleGoogleSignIn();
+          }}
           onUpdateProfile={handleUpdateAuthProfile}
           onSignOut={handleSignOut}
         />

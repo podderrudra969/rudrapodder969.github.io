@@ -3,6 +3,7 @@ import { Check, Copy, Instagram, Mail, Play } from "lucide-react";
 import { mediaUrl, staticUrl } from "../lib/api";
 import { copyToClipboard } from "../lib/clipboard";
 import type { StudioAsset } from "../types/studio";
+import { ReviewsShowcaseSection } from "./ReviewsShowcaseSection";
 import { SupportExperience } from "./SupportExperience";
 import {
   mountSanctuaryEngine,
@@ -113,6 +114,7 @@ interface LandingViewProps {
   onOpenEditor: () => void;
   onOpenVault: () => void;
   onOpenOrders: () => void;
+  onOpenReviews?: () => void;
   onOpenSupport?: () => void;
   onScrollProgressChange?: (progress: number) => void;
 }
@@ -124,6 +126,7 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
   onOpenEditor,
   onOpenVault,
   onOpenOrders,
+  onOpenReviews,
   onOpenSupport,
   onScrollProgressChange,
 }) => {
@@ -985,6 +988,19 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
                   )}
                 </button>
               </div>
+              {onOpenReviews && (
+                <>
+                  <span className="h-3 w-px bg-white/15" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={onOpenReviews}
+                    data-cursor
+                    className="inline-flex items-center gap-1.5 text-[#dfe7e0] hover:text-white underline underline-offset-4 decoration-white/30 transition-colors cursor-pointer"
+                  >
+                    <span>Customer Reviews</span>
+                  </button>
+                </>
+              )}
               {onOpenSupport && (
                 <>
                   <span className="h-3 w-px bg-white/15" aria-hidden="true" />
@@ -1002,46 +1018,42 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
           </div>
         </section>
 
+        {/* ======================================================= REVIEWS STAGE (BEFORE STUDIO SUPPORT) */}
+        <ReviewsShowcaseSection
+          backdropImg={heroSuiteImg}
+          onOpenReviews={onOpenReviews}
+        />
+
         {/* ======================================================= SUPPORT STAGE (LAST MAIN SECTION) */}
         <section
           id="sanctuary-support"
           aria-label="Direct Studio Support"
-          style={
-            {
-              "--background": "#05070a",
-              "--foreground": "#f4f4f5",
-              "--card": "#121215",
-              "--card-foreground": "#f4f4f5",
-              "--muted-foreground": "#a1a1aa",
-              "--border": "#27272a",
-              "--primary": "#e11d48",
-              "--primary-foreground": "#ffffff",
-            } as React.CSSProperties
-          }
-          className="dark relative isolate overflow-hidden border-t border-white/10 bg-[#05070a] py-16 sm:py-24 text-[#f4f4f5]"
+          className="relative isolate overflow-hidden border-t border-slate-900/10 dark:border-white/10 bg-[#e9eff6] dark:bg-[#05070a] py-16 sm:py-24 text-slate-900 dark:text-[#f4f4f5] transition-colors duration-200"
         >
-          {/* Opaque container-local cinema studio backdrop for true iOS Liquid Glass refraction without compositing fixed hero WebGL */}
+          {/* Container-local studio backdrop for dual-theme iOS Liquid Glass refraction */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 overflow-hidden bg-[#05070a]"
+            className="pointer-events-none absolute inset-0 overflow-hidden bg-[#e9eff6] dark:bg-[#05070a] transition-colors duration-200"
           >
             <img
               src={heroSuiteImg}
               alt=""
               referrerPolicy="no-referrer"
-              className="h-full w-full object-cover scale-105 opacity-36 blur-md saturate-[1.3]"
+              className="h-full w-full object-cover scale-105 opacity-20 dark:opacity-36 blur-md brightness-125 dark:brightness-100 saturate-[0.95] dark:saturate-[1.3]"
             />
-            <div className="absolute inset-0 bg-gradient-to-b from-[#05070a]/85 via-[#05070a]/55 to-[#05070a]/92" />
+            <div className="absolute inset-0 bg-gradient-to-b from-[#f5f8fc]/84 via-[#e9f0f7]/72 to-[#dde6f2]/92 dark:from-[#05070a]/85 dark:via-[#05070a]/55 dark:to-[#05070a]/92" />
           </div>
 
           <div className="relative z-10">
-            <div className="mx-auto max-w-[1440px] px-3 sm:px-6 lg:px-8 mb-2">
-              <div className="sanctuary-sec-head" data-rv="fade">
-                <span className="k">
-                  <b>05</b> — Studio Support
+            <div className="mx-auto max-w-[1440px] px-3 sm:px-6 lg:px-8 mb-6">
+              <div className="flex items-baseline gap-4" data-rv="fade">
+                <span className="text-[10px] font-medium tracking-[0.24em] uppercase text-slate-600 dark:text-[#78837c]">
+                  <b className="text-primary font-medium">06</b> — Studio Support
                 </span>
-                <span className="sanctuary-rule" />
-                <span className="k sanctuary-jp">支援室</span>
+                <span className="flex-1 h-px bg-slate-900/10 dark:bg-white/10" />
+                <span className="text-[10px] font-medium tracking-[0.24em] uppercase text-slate-600 dark:text-[#78837c] sanctuary-jp">
+                  支援室
+                </span>
               </div>
             </div>
 
@@ -1050,6 +1062,7 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
               onOpenOrders={onOpenOrders}
               onOpenEditor={onOpenEditor}
               onOpenVault={onOpenVault}
+              onOpenReviews={onOpenReviews}
               onOpenSupportPage={onOpenSupport}
               titleAs="h2"
             />

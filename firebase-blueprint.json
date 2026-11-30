@@ -69,6 +69,76 @@
         }
       },
       "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "CustomerReview": {
+      "title": "CustomerReview",
+      "description": "Permanent public customer testimonial displayed with customer name and quote.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Review document ID.",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "authorUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the customer who wrote the review.",
+          "maxLength": 128
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Customer display name shown alongside their quote.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "quote": {
+          "type": "string",
+          "description": "Customer review quote displayed inside a highlighted box.",
+          "minLength": 4,
+          "maxLength": 600
+        },
+        "projectType": {
+          "type": "string",
+          "enum": [
+            "Commercial Cut",
+            "4K Color Grade",
+            "Music Video",
+            "Reels / Shorts",
+            "Sound & VFX",
+            "Full Edit"
+          ],
+          "description": "Post-production service reviewed by the customer."
+        },
+        "rating": {
+          "type": "integer",
+          "enum": [1, 2, 3, 4, 5],
+          "description": "1 to 5 star studio rating."
+        },
+        "isPublished": {
+          "type": "boolean",
+          "description": "Whether the review is visible on the public reviews wall."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "authorUid",
+        "customerName",
+        "quote",
+        "projectType",
+        "rating",
+        "isPublished",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -79,6 +149,10 @@
     "/users/{userId}/private/info": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
       "description": "Isolated email PII for the studio member."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/CustomerReview" },
+      "description": "Permanent customer review boxes displaying customer name and quote."
     }
   }
 }

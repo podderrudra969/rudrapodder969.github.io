@@ -809,6 +809,8 @@ async function startServer() {
     "orders",
     "order",
     "submit",
+    "reviews",
+    "review",
     "support",
     "links",
   ]);
@@ -1457,6 +1459,8 @@ Sitemap: https://rudraedits.infinityfree.io/
     "/orders",
     "/order",
     "/submit",
+    "/reviews",
+    "/review",
     "/support",
   ]);
 

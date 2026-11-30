@@ -723,19 +723,19 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
   );
 
   return (
-    <main className="relative isolate overflow-x-clip min-h-[calc(100vh-3.5rem)] bg-[#05070a] text-[#f5f5f7]">
-      {/* Diffused cinema studio backdrop for iOS dark liquid glass refraction */}
+    <main className="relative isolate overflow-x-clip min-h-[calc(100vh-3.5rem)] bg-[#e9eff6] dark:bg-[#05070a] text-slate-900 dark:text-[#f5f5f7] transition-colors duration-200">
+      {/* Diffused studio backdrop for dual-theme iOS liquid glass refraction */}
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-0 -z-10 overflow-hidden bg-[#05070a]"
+        className="pointer-events-none fixed inset-0 -z-10 overflow-hidden bg-[#e9eff6] dark:bg-[#05070a] transition-colors duration-200"
       >
         <img
           src={studioBackdrop}
           alt=""
           referrerPolicy="no-referrer"
-          className="h-full w-full object-cover scale-105 opacity-32 blur-md saturate-[1.35]"
+          className="h-full w-full object-cover scale-105 opacity-20 dark:opacity-32 blur-md brightness-125 dark:brightness-100 saturate-[0.95] dark:saturate-[1.35] transition-opacity duration-200"
         />
-        <div className="absolute inset-0 bg-gradient-to-b from-[#05070a]/72 via-[#05070a]/55 to-[#05070a]/94" />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#f5f8fc]/82 via-[#e9f0f7]/72 to-[#dde6f2]/92 dark:from-[#05070a]/72 dark:via-[#05070a]/55 dark:to-[#05070a]/94" />
       </div>
 
       <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-8 py-8 space-y-8">
@@ -746,25 +746,25 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
               <p className="text-xs font-medium text-primary mb-1.5">
                 RUDRA EDITS · Order Desk
               </p>
-              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#f5f5f7]">
+              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-[#f5f5f7]">
                 Submit Editing Task &amp; Order Dispatch
               </h1>
-              <p className="text-sm text-[#a1a1aa] mt-1.5 max-w-2xl">
+              <p className="text-sm text-slate-600 dark:text-[#a1a1aa] mt-1.5 max-w-2xl">
                 Attach raw videos or photos, receive a unique Order ID immediately, and forward your task straight to{" "}
-                <span className="font-mono text-[#f5f5f7]">{FORWARD_EMAIL}</span>.
+                <span className="font-mono text-slate-900 dark:text-[#f5f5f7]">{FORWARD_EMAIL}</span>.
               </p>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-2 gap-6 sm:gap-10 shrink-0">
               <div>
-                <p className="text-xs text-[#a1a1aa]">Dispatch Target</p>
-                <p className="font-mono text-xs sm:text-sm font-semibold mt-0.5 text-[#f5f5f7]">
+                <p className="text-xs text-slate-600 dark:text-[#a1a1aa]">Dispatch Target</p>
+                <p className="font-mono text-xs sm:text-sm font-semibold mt-0.5 text-slate-900 dark:text-[#f5f5f7]">
                   {FORWARD_EMAIL}
                 </p>
               </div>
               <div>
-                <p className="text-xs text-[#a1a1aa]">Logged Orders</p>
-                <p className="font-mono text-lg font-semibold tabular-nums mt-0.5 text-[#f5f5f7]">
+                <p className="text-xs text-slate-600 dark:text-[#a1a1aa]">Logged Orders</p>
+                <p className="font-mono text-lg font-semibold tabular-nums mt-0.5 text-slate-900 dark:text-[#f5f5f7]">
                   {orders.length}
                 </p>
               </div>
@@ -774,19 +774,19 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
         {/* Main Split: Intake Form + Confirmation / Queue */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          {/* Left: iOS Dark Liquid Glass Task Submission Form */}
+          {/* Left: Dual-Theme Liquid Glass Task Submission Form */}
           <LiquidGlassSurface
             as="section"
             className="lg:col-span-6"
             innerClassName="p-6 sm:p-8"
           >
             <form onSubmit={handleSubmit} noValidate className="space-y-5">
-              <div className="flex items-center justify-between border-b border-white/[0.08] pb-4">
+              <div className="flex items-center justify-between border-b border-slate-900/[0.08] dark:border-white/[0.08] pb-4">
                 <div>
-                  <h2 className="font-display text-lg font-semibold text-[#f5f5f7]">
+                  <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-[#f5f5f7]">
                     New Customer Task
                   </h2>
-                  <p className="text-xs text-[#a1a1aa] mt-0.5">
+                  <p className="text-xs text-slate-600 dark:text-[#a1a1aa] mt-0.5">
                     Generates a tracked Order ID and forwards media to {FORWARD_EMAIL}
                   </p>
                 </div>
@@ -794,7 +794,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-[#e5e5ea]">
+                  <label className="text-xs font-medium text-slate-700 dark:text-[#e5e5ea]">
                     Customer Name
                   </label>
                   <input
@@ -803,11 +803,11 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
                     placeholder="Aarav Mehta"
-                    className="w-full rounded-xl bg-white/[0.06] px-3.5 py-2.5 text-sm text-[#f5f5f7] placeholder:text-[#8e8e93] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50"
+                    className="w-full rounded-xl bg-slate-900/[0.045] dark:bg-white/[0.06] px-3.5 py-2.5 text-sm text-slate-900 dark:text-[#f5f5f7] placeholder:text-slate-500 dark:placeholder:text-[#8e8e93] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50"
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-[#e5e5ea]">
+                  <label className="text-xs font-medium text-slate-700 dark:text-[#e5e5ea]">
                     Customer Email
                   </label>
                   <input
@@ -816,13 +816,13 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                     value={customerEmail}
                     onChange={(e) => setCustomerEmail(e.target.value)}
                     placeholder="client@example.com"
-                    className="w-full rounded-xl bg-white/[0.06] px-3.5 py-2.5 text-sm text-[#f5f5f7] placeholder:text-[#8e8e93] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50"
+                    className="w-full rounded-xl bg-slate-900/[0.045] dark:bg-white/[0.06] px-3.5 py-2.5 text-sm text-slate-900 dark:text-[#f5f5f7] placeholder:text-slate-500 dark:placeholder:text-[#8e8e93] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50"
                   />
                 </div>
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[#e5e5ea]">
+                <label className="text-xs font-medium text-slate-700 dark:text-[#e5e5ea]">
                   Task Title
                 </label>
                 <input
@@ -831,46 +831,46 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                   value={taskTitle}
                   onChange={(e) => setTaskTitle(e.target.value)}
                   placeholder="60s Car Launch Reel — Color Grade & Sound Mix"
-                  className="w-full rounded-xl bg-white/[0.06] px-3.5 py-2.5 text-sm text-[#f5f5f7] placeholder:text-[#8e8e93] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50"
+                  className="w-full rounded-xl bg-slate-900/[0.045] dark:bg-white/[0.06] px-3.5 py-2.5 text-sm text-slate-900 dark:text-[#f5f5f7] placeholder:text-slate-500 dark:placeholder:text-[#8e8e93] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50"
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-[#e5e5ea]">
+                  <label className="text-xs font-medium text-slate-700 dark:text-[#e5e5ea]">
                     Editing Scope
                   </label>
                   <select
                     value={editType}
                     onChange={(e) => setEditType(e.target.value)}
-                    className="w-full rounded-xl bg-white/[0.06] px-3.5 py-2.5 text-sm text-[#f5f5f7] [color-scheme:dark] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50"
+                    className="w-full rounded-xl bg-slate-900/[0.045] dark:bg-white/[0.06] px-3.5 py-2.5 text-sm text-slate-900 dark:text-[#f5f5f7] [color-scheme:light] dark:[color-scheme:dark] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50"
                   >
-                    <option value="Full Video Edit" className="bg-[#121318] text-[#f5f5f7]">Full Video Edit</option>
-                    <option value="Color Grading (DaVinci)" className="bg-[#121318] text-[#f5f5f7]">Color Grading (DaVinci)</option>
-                    <option value="VFX & Motion (After Effects)" className="bg-[#121318] text-[#f5f5f7]">VFX &amp; Motion (After Effects)</option>
-                    <option value="Photo Retouching" className="bg-[#121318] text-[#f5f5f7]">Photo Retouching</option>
-                    <option value="Reels & Shorts Cut" className="bg-[#121318] text-[#f5f5f7]">Reels &amp; Shorts Cut</option>
+                    <option value="Full Video Edit" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">Full Video Edit</option>
+                    <option value="Color Grading (DaVinci)" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">Color Grading (DaVinci)</option>
+                    <option value="VFX & Motion (After Effects)" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">VFX &amp; Motion (After Effects)</option>
+                    <option value="Photo Retouching" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">Photo Retouching</option>
+                    <option value="Reels & Shorts Cut" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">Reels &amp; Shorts Cut</option>
                   </select>
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-[#e5e5ea]">
+                  <label className="text-xs font-medium text-slate-700 dark:text-[#e5e5ea]">
                     Delivery Format
                   </label>
                   <select
                     value={deliveryFormat}
                     onChange={(e) => setDeliveryFormat(e.target.value)}
-                    className="w-full rounded-xl bg-white/[0.06] px-3.5 py-2.5 text-sm text-[#f5f5f7] [color-scheme:dark] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50"
+                    className="w-full rounded-xl bg-slate-900/[0.045] dark:bg-white/[0.06] px-3.5 py-2.5 text-sm text-slate-900 dark:text-[#f5f5f7] [color-scheme:light] dark:[color-scheme:dark] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50"
                   >
-                    <option value="4K MP4 (H.264)" className="bg-[#121318] text-[#f5f5f7]">4K MP4 (H.264)</option>
-                    <option value="ProRes 422 HQ" className="bg-[#121318] text-[#f5f5f7]">ProRes 422 HQ</option>
-                    <option value="1080p Vertical 9:16" className="bg-[#121318] text-[#f5f5f7]">1080p Vertical 9:16</option>
-                    <option value="High-Res JPEG / PNG" className="bg-[#121318] text-[#f5f5f7]">High-Res JPEG / PNG</option>
+                    <option value="4K MP4 (H.264)" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">4K MP4 (H.264)</option>
+                    <option value="ProRes 422 HQ" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">ProRes 422 HQ</option>
+                    <option value="1080p Vertical 9:16" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">1080p Vertical 9:16</option>
+                    <option value="High-Res JPEG / PNG" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">High-Res JPEG / PNG</option>
                   </select>
                 </div>
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[#e5e5ea]">
+                <label className="text-xs font-medium text-slate-700 dark:text-[#e5e5ea]">
                   Editing Brief &amp; Notes
                 </label>
                 <textarea
@@ -879,13 +879,13 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                   value={instructions}
                   onChange={(e) => setInstructions(e.target.value)}
                   placeholder="Describe cut pacing, music cues, LUT preferences, or specific photo retouching instructions..."
-                  className="w-full rounded-xl bg-white/[0.06] p-3.5 text-sm text-[#f5f5f7] placeholder:text-[#8e8e93] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50 resize-none"
+                  className="w-full rounded-xl bg-slate-900/[0.045] dark:bg-white/[0.06] p-3.5 text-sm text-slate-900 dark:text-[#f5f5f7] placeholder:text-slate-500 dark:placeholder:text-[#8e8e93] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-2 focus:ring-primary/50 resize-none"
                 />
               </div>
 
               {/* Video, Audio & Photo Upload Box */}
               <div className="space-y-2">
-                <label className="text-xs font-medium text-[#e5e5ea]">
+                <label className="text-xs font-medium text-slate-700 dark:text-[#e5e5ea]">
                   Attach Videos, Audio, or Photos (up to 12 files)
                 </label>
                 <div
@@ -902,7 +902,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                   className={`rounded-[18px] border border-dashed p-5 transition-colors ${
                     isDragging
                       ? "border-primary bg-primary/10"
-                      : "border-white/[0.14] bg-white/[0.03] hover:border-white/[0.24]"
+                      : "border-slate-900/[0.15] bg-slate-900/[0.03] hover:border-slate-900/[0.26] dark:border-white/[0.14] dark:bg-white/[0.03] dark:hover:border-white/[0.24]"
                   }`}
                 >
                   <input
@@ -919,14 +919,14 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
                   <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
-                      <div className="h-9 w-9 rounded-xl bg-white/[0.07] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] flex items-center justify-center shrink-0">
+                      <div className="h-9 w-9 rounded-xl bg-white/80 dark:bg-white/[0.07] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.95),0_2px_6px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] flex items-center justify-center shrink-0">
                         <Upload className="h-4 w-4 text-primary" />
                       </div>
                       <div>
-                        <p className="text-xs font-medium text-[#f5f5f7]">
+                        <p className="text-xs font-medium text-slate-900 dark:text-[#f5f5f7]">
                           Drop MP4, MOV, WebM, WAV, PNG, or JPEG files
                         </p>
-                        <p className="text-[11px] text-[#a1a1aa]">
+                        <p className="text-[11px] text-slate-600 dark:text-[#a1a1aa]">
                           Stored in Cloud Vault and attached to your Order ID
                         </p>
                       </div>
@@ -934,7 +934,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="px-3.5 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="px-3.5 py-2 rounded-xl bg-white/80 hover:bg-white dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.95),0_2px_6px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       Choose Media
                     </button>
@@ -950,9 +950,9 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                         return (
                           <div
                             key={`${key}-${idx}`}
-                            className="flex items-center gap-2.5 rounded-xl bg-white/[0.06] p-2 shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)]"
+                            className="flex items-center gap-2.5 rounded-xl bg-white/75 dark:bg-white/[0.06] p-2 shadow-[inset_0_0.5px_0_rgba(255,255,255,0.95),0_2px_6px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)]"
                           >
-                            <div className="h-10 w-14 rounded-lg overflow-hidden bg-black/50 shrink-0 flex items-center justify-center">
+                            <div className="h-10 w-14 rounded-lg overflow-hidden bg-slate-900 dark:bg-black/50 shrink-0 flex items-center justify-center">
                               {isVideo ? (
                                 <Film className="h-4 w-4 text-primary" />
                               ) : isAudio ? (
@@ -968,10 +968,10 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                               )}
                             </div>
                             <div className="min-w-0 flex-1">
-                              <p className="text-xs font-medium text-[#f5f5f7] truncate">
+                              <p className="text-xs font-medium text-slate-900 dark:text-[#f5f5f7] truncate">
                                 {file.name}
                               </p>
-                              <p className="font-mono text-[10px] text-[#a1a1aa] tabular-nums">
+                              <p className="font-mono text-[10px] text-slate-600 dark:text-[#a1a1aa] tabular-nums">
                                 {formatBytes(file.size)}
                               </p>
                             </div>
@@ -981,7 +981,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                                 setQueuedFiles((prev) => prev.filter((_, i) => i !== idx))
                               }
                               aria-label={`Remove ${file.name}`}
-                              className="p-1 text-[#8e8e93] hover:text-red-400 cursor-pointer"
+                              className="p-1 text-slate-500 dark:text-[#8e8e93] hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -995,7 +995,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
               {submitProgress !== null && (
                 <div className="space-y-1.5">
-                  <div className="flex justify-between text-xs font-mono text-[#a1a1aa] tabular-nums">
+                  <div className="flex justify-between text-xs font-mono text-slate-600 dark:text-[#a1a1aa] tabular-nums">
                     <span>
                       {submitProgress >= 100
                         ? "Saving order & generating Order ID..."
@@ -1003,7 +1003,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                     </span>
                     <span>{submitProgress}%</span>
                   </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-900/[0.08] dark:bg-white/[0.08]">
                     <div
                       className="h-full bg-primary transition-all duration-150"
                       style={{ width: `${submitProgress}%` }}
@@ -1015,7 +1015,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
               {submitError && (
                 <p
                   role="alert"
-                  className="rounded-xl bg-red-500/15 px-3.5 py-2.5 text-xs font-medium text-red-300"
+                  className="rounded-xl bg-red-500/10 dark:bg-red-500/15 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:text-red-300"
                 >
                   {submitError}
                 </p>
@@ -1049,17 +1049,17 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                       Task Logged · Order Confirmed
                     </p>
                     <div className="flex items-center gap-3 mt-1">
-                      <span className="font-mono text-2xl sm:text-3xl font-bold tracking-tight tabular-nums text-[#f5f5f7]">
+                      <span className="font-mono text-2xl sm:text-3xl font-bold tracking-tight tabular-nums text-slate-900 dark:text-[#f5f5f7]">
                         {latestOrder.orderId}
                       </span>
                       <button
                         type="button"
                         onClick={() => handleCopyOrderId(latestOrder.orderId)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] px-2.5 py-1 text-xs font-medium text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-lg bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-2.5 py-1 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] cursor-pointer"
                       >
                         {copiedOrderId === latestOrder.orderId ? (
                           <>
-                            <Check className="h-3.5 w-3.5 text-emerald-400" />
+                            <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                             <span>Copied</span>
                           </>
                         ) : (
@@ -1072,22 +1072,22 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                     </div>
                   </div>
 
-                  <span className="font-mono text-xs text-[#a1a1aa]">
+                  <span className="font-mono text-xs text-slate-600 dark:text-[#a1a1aa]">
                     {formatDispatchLabel(latestOrder.emailDispatchStatus)}
                   </span>
                 </div>
 
-                <p className="text-xs sm:text-sm text-[#a1a1aa] leading-relaxed">
-                  Your task <strong className="text-[#f5f5f7]">{latestOrder.taskTitle}</strong> and{" "}
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-[#a1a1aa] leading-relaxed">
+                  Your task <strong className="text-slate-900 dark:text-[#f5f5f7]">{latestOrder.taskTitle}</strong> and{" "}
                   {latestOrder.attachments.length} uploaded asset(s) are stored in Rudra Cloud Vault under Order ID{" "}
-                  <span className="font-mono text-[#f5f5f7]">{latestOrder.orderId}</span>.
+                  <span className="font-mono text-slate-900 dark:text-[#f5f5f7]">{latestOrder.orderId}</span>.
                 </p>
 
                 {latestOrder.dispatchNote && (
-                  <p className="text-xs text-[#a1a1aa] rounded-xl bg-white/[0.05] px-3.5 py-2.5 shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)]">
+                  <p className="text-xs text-slate-600 dark:text-[#a1a1aa] rounded-xl bg-slate-900/[0.045] dark:bg-white/[0.05] px-3.5 py-2.5 shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)]">
                     {latestOrder.dispatchNote}
                     {latestOrder.lastDispatchedAt && (
-                      <span className="block font-mono text-[11px] mt-1 tabular-nums text-[#8e8e93]">
+                      <span className="block font-mono text-[11px] mt-1 tabular-nums text-slate-500 dark:text-[#8e8e93]">
                         Last dispatched: {new Date(latestOrder.lastDispatchedAt).toLocaleString()}
                       </span>
                     )}
@@ -1112,14 +1112,14 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                         href={gmailUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors"
+                        className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors"
                       >
                         <Mail className="h-3.5 w-3.5" />
                         <span>Forward via Gmail</span>
                       </a>
                       <a
                         href={mailtoUrl}
-                        className="inline-flex items-center gap-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors"
+                        className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors"
                       >
                         <span>Open Mail App</span>
                       </a>
@@ -1127,7 +1127,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenAssetsInTimeline(latestOrder.attachments)}
-                          className="inline-flex items-center gap-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors cursor-pointer"
                         >
                           <Plus className="h-3.5 w-3.5" />
                           <span>Load Media to Timeline</span>
@@ -1147,10 +1147,10 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
             >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h2 className="font-display text-base font-semibold text-[#f5f5f7]">
+                  <h2 className="font-display text-base font-semibold text-slate-900 dark:text-[#f5f5f7]">
                     Customer Order Queue
                   </h2>
-                  <p className="text-xs text-[#a1a1aa]">
+                  <p className="text-xs text-slate-600 dark:text-[#a1a1aa]">
                     Track submitted tasks by Order ID or forward media to {FORWARD_EMAIL}
                   </p>
                 </div>
@@ -1159,7 +1159,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                   className="flex items-center gap-1.5 w-full sm:w-auto"
                 >
                   <div className="relative flex-1 sm:w-52">
-                    <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#8e8e93]" />
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-500 dark:text-[#8e8e93]" />
                     <input
                       type="text"
                       value={searchQuery}
@@ -1168,13 +1168,13 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                         if (lookupError) setLookupError(null);
                       }}
                       placeholder="Find or verify Order ID..."
-                      className="w-full rounded-xl bg-white/[0.06] pl-8 pr-3 py-1.5 text-xs text-[#f5f5f7] placeholder:text-[#8e8e93] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-1 focus:ring-primary/60"
+                      className="w-full rounded-xl bg-slate-900/[0.045] dark:bg-white/[0.06] pl-8 pr-3 py-1.5 text-xs text-slate-900 dark:text-[#f5f5f7] placeholder:text-slate-500 dark:placeholder:text-[#8e8e93] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] focus:outline-none focus:ring-1 focus:ring-primary/60"
                     />
                   </div>
                   <button
                     type="submit"
                     disabled={lookingUpOrder}
-                    className="rounded-xl bg-white/[0.08] hover:bg-white/[0.14] px-3 py-1.5 text-xs font-medium text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                    className="rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-3 py-1.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
                   >
                     {lookingUpOrder ? "Finding..." : "Lookup"}
                   </button>
@@ -1182,13 +1182,13 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
               </div>
 
               {lookupError && (
-                <p className="rounded-xl bg-red-500/15 px-3 py-2 text-xs text-red-300">
+                <p className="rounded-xl bg-red-500/10 dark:bg-red-500/15 px-3 py-2 text-xs text-red-700 dark:text-red-300">
                   {lookupError}
                 </p>
               )}
 
               {ordersLoadError && (
-                <div className="flex items-center justify-between gap-3 rounded-xl bg-white/[0.05] px-3 py-2 text-xs text-[#a1a1aa]">
+                <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-900/[0.045] dark:bg-white/[0.05] px-3 py-2 text-xs text-slate-600 dark:text-[#a1a1aa]">
                   <span>{ordersLoadError}</span>
                   <button
                     type="button"
@@ -1201,23 +1201,23 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
               )}
 
               {queueActionError && (
-                <p className="rounded-xl bg-red-500/15 px-3 py-2 text-xs text-red-300">
+                <p className="rounded-xl bg-red-500/10 dark:bg-red-500/15 px-3 py-2 text-xs text-red-700 dark:text-red-300">
                   {queueActionError}
                 </p>
               )}
 
               {loadingOrders ? (
-                <p className="text-xs text-[#a1a1aa] py-8 text-center">
+                <p className="text-xs text-slate-600 dark:text-[#a1a1aa] py-8 text-center">
                   Loading orders...
                 </p>
               ) : filteredOrders.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-white/[0.12] bg-white/[0.02] p-8 text-center">
-                  <p className="text-sm font-medium text-[#f5f5f7]">
+                <div className="rounded-2xl border border-dashed border-slate-900/[0.14] dark:border-white/[0.12] bg-slate-900/[0.025] dark:bg-white/[0.02] p-8 text-center">
+                  <p className="text-sm font-medium text-slate-900 dark:text-[#f5f5f7]">
                     {searchQuery.trim()
                       ? `No submitted tasks matching "${searchQuery.trim()}"`
                       : "No customer tasks submitted yet"}
                   </p>
-                  <p className="text-xs text-[#a1a1aa] mt-1">
+                  <p className="text-xs text-slate-600 dark:text-[#a1a1aa] mt-1">
                     {searchQuery.trim()
                       ? "Check the Order ID spelling (e.g. RDR-261127-XXXX) or click Lookup to query the studio server."
                       : "Submit a task on the left with your videos or photos to generate an Order ID."}
@@ -1231,7 +1231,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                     return (
                       <div
                         key={order.orderId}
-                        className={`rounded-2xl bg-white/[0.05] hover:bg-white/[0.075] p-4 space-y-3 transition-colors shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] ${
+                        className={`rounded-2xl bg-slate-900/[0.04] hover:bg-slate-900/[0.07] dark:bg-white/[0.05] dark:hover:bg-white/[0.075] p-4 space-y-3 transition-colors shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] ${
                           isSelectedReceipt ? "ring-1 ring-primary/65" : ""
                         }`}
                       >
@@ -1249,10 +1249,10 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                               type="button"
                               onClick={() => handleCopyOrderId(order.orderId)}
                               title="Copy Order ID"
-                              className="p-1 rounded text-[#8e8e93] hover:text-white cursor-pointer"
+                              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:text-[#8e8e93] dark:hover:text-white cursor-pointer"
                             >
                               {copiedOrderId === order.orderId ? (
-                                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                                <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                               ) : (
                                 <Copy className="h-3.5 w-3.5" />
                               )}
@@ -1268,22 +1268,22 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                               )
                             }
                             aria-label={`Order status for ${order.orderId}`}
-                            className="rounded-lg bg-white/[0.08] px-2.5 py-1 text-xs font-medium text-[#f5f5f7] [color-scheme:dark] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.09)] focus:outline-none"
+                            className="rounded-lg bg-white/80 dark:bg-white/[0.08] px-2.5 py-1 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] [color-scheme:light] dark:[color-scheme:dark] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.95),0_2px_6px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.09)] focus:outline-none"
                           >
-                            <option value="Queued" className="bg-[#121318] text-[#f5f5f7]">Queued</option>
-                            <option value="In Progress" className="bg-[#121318] text-[#f5f5f7]">In Progress</option>
-                            <option value="Completed" className="bg-[#121318] text-[#f5f5f7]">Completed</option>
+                            <option value="Queued" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">Queued</option>
+                            <option value="In Progress" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">In Progress</option>
+                            <option value="Completed" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">Completed</option>
                           </select>
                         </div>
 
                         <div>
-                          <h3 className="text-sm font-semibold text-[#f5f5f7]">
+                          <h3 className="text-sm font-semibold text-slate-900 dark:text-[#f5f5f7]">
                             {order.taskTitle}
                           </h3>
-                          <p className="text-xs text-[#a1a1aa] mt-0.5">
+                          <p className="text-xs text-slate-600 dark:text-[#a1a1aa] mt-0.5">
                             {order.customerName} · {order.customerEmail} · {order.editType}
                           </p>
-                          <p className="text-xs text-[#a1a1aa] mt-2 line-clamp-2">
+                          <p className="text-xs text-slate-600 dark:text-[#a1a1aa] mt-2 line-clamp-2">
                             {order.instructions}
                           </p>
                         </div>
@@ -1296,7 +1296,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                                 href={mediaUrl(att.url)}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] px-2.5 py-1 text-[11px] font-mono text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] transition-colors"
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-white/80 hover:bg-white dark:bg-white/[0.07] dark:hover:bg-white/[0.12] px-2.5 py-1 text-[11px] font-mono text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.95),0_2px_6px_rgba(15,23,42,0.05)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] transition-colors"
                               >
                                 {att.type === "video" ? (
                                   <Film className="h-3 w-3 text-primary" />
@@ -1311,9 +1311,9 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                           </div>
                         )}
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-white/[0.08]">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-900/[0.08] dark:border-white/[0.08]">
                           <div className="flex flex-wrap items-center gap-3">
-                            <span className="font-mono text-[11px] text-[#a1a1aa]">
+                            <span className="font-mono text-[11px] text-slate-600 dark:text-[#a1a1aa]">
                               {formatDispatchLabel(order.emailDispatchStatus)}
                             </span>
                             <button
@@ -1337,7 +1337,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                               href={gmailUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-xs font-medium text-[#a1a1aa] hover:text-white hover:underline"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-950 dark:text-[#a1a1aa] dark:hover:text-white hover:underline"
                             >
                               <Mail className="h-3 w-3" />
                               <span>Gmail</span>
@@ -1348,7 +1348,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                             <button
                               type="button"
                               onClick={() => onOpenAssetsInTimeline(order.attachments)}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-[#f5f5f7] hover:text-primary cursor-pointer"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] hover:text-primary cursor-pointer"
                             >
                               <Plus className="h-3.5 w-3.5" />
                               <span>Open in Timeline</span>

@@ -32,10 +32,9 @@ import {
   Upload,
   ZoomIn,
   ZoomOut,
-  Sun,
-  Moon,
   Users,
 } from "lucide-react";
+import { LiquidGlassThemeSlider } from "@/components/ui/liquid-glass-theme-slider";
 
 interface EditorWorkspaceProps {
   roomState: ProjectRoomState;
@@ -866,14 +865,13 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            aria-label="Toggle color theme"
-            className="p-2 rounded-lg border border-border bg-background text-foreground hover:bg-accent transition-colors cursor-pointer"
-          >
-            {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-          </button>
+          <LiquidGlassThemeSlider
+            isDark={isDark}
+            onChange={(nextDark) => {
+              if (nextDark !== isDark) onToggleTheme();
+            }}
+            compact
+          />
 
           <button
             type="button"

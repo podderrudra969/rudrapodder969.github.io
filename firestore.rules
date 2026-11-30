@@ -63,6 +63,58 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidReview(data, reviewId) {
+      return data.keys().hasAll([
+          'id',
+          'authorUid',
+          'customerName',
+          'quote',
+          'projectType',
+          'rating',
+          'isPublished',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'authorUid',
+          'customerName',
+          'quote',
+          'projectType',
+          'rating',
+          'isPublished',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string
+        && data.id == reviewId
+        && isValidId(data.id)
+        && data.authorUid is string
+        && data.authorUid.size() >= 1
+        && data.authorUid.size() <= 128
+        && data.customerName is string
+        && data.customerName.size() >= 1
+        && data.customerName.size() <= 60
+        && data.quote is string
+        && data.quote.size() >= 4
+        && data.quote.size() <= 600
+        && data.projectType is string
+        && data.projectType in [
+          'Commercial Cut',
+          '4K Color Grade',
+          'Music Video',
+          'Reels / Shorts',
+          'Sound & VFX',
+          'Full Edit'
+        ]
+        && data.rating is int
+        && data.rating >= 1
+        && data.rating <= 5
+        && data.isPublished is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Connection probe document
     match /test/{docId} {
       allow get: if docId == 'connection';
@@ -106,6 +158,38 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
         allow delete: if isValidId(userId) && docId == 'info' && isAdmin();
       }
+    }
+
+    // Permanent Customer Reviews (no PII; public published read/list)
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId)
+        && resource != null
+        && (existing().isPublished == true || isOwner(existing().authorUid) || isAdmin());
+      allow list: if resource.data.isPublished == true
+        || (isSignedIn() && resource.data.authorUid == request.auth.uid);
+      allow create: if isValidId(reviewId)
+        && isSignedIn()
+        && isValidReview(incoming(), reviewId)
+        && incoming().authorUid == request.auth.uid
+        && incoming().isPublished == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(reviewId)
+        && isSignedIn()
+        && isValidReview(incoming(), reviewId)
+        && incoming().id == existing().id
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner(existing().authorUid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['customerName', 'quote', 'projectType', 'rating', 'updatedAt']))
+          || (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['customerName', 'quote', 'projectType', 'rating', 'isPublished', 'updatedAt']))
+        );
+      allow delete: if isValidId(reviewId)
+        && isSignedIn()
+        && (isOwner(existing().authorUid) || isAdmin());
     }
   }
 }

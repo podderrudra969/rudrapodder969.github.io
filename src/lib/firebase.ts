@@ -8,12 +8,19 @@ import {
 } from "firebase/auth";
 import {
   getFirestore,
+  collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
+  limit,
+  onSnapshot,
+  query,
   setDoc,
   updateDoc,
+  where,
   serverTimestamp,
+  type Timestamp,
 } from "firebase/firestore";
 import firebaseConfig from "../../firebase-applet-config.json";
 
@@ -213,3 +220,176 @@ export async function updateUserProfileInFirestore(
     handleFirestoreError(error, OperationType.UPDATE, publicPath);
   }
 }
+
+export const REVIEW_PROJECT_TYPES = [
+  "Commercial Cut",
+  "4K Color Grade",
+  "Music Video",
+  "Reels / Shorts",
+  "Sound & VFX",
+  "Full Edit",
+] as const;
+
+export type ReviewProjectType = (typeof REVIEW_PROJECT_TYPES)[number];
+
+export interface CustomerReview {
+  id: string;
+  authorUid: string;
+  customerName: string;
+  quote: string;
+  projectType: ReviewProjectType;
+  rating: number;
+  isPublished: boolean;
+  createdAtMs: number;
+}
+
+function toTimestampMs(value: unknown): number {
+  if (value && typeof value === "object" && "toMillis" in value) {
+    const ts = value as Timestamp;
+    return ts.toMillis();
+  }
+  return Date.now();
+}
+
+export function subscribeToCustomerReviews(
+  onData: (reviews: CustomerReview[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const path = "reviews";
+  const q = query(
+    collection(db, path),
+    where("isPublished", "==", true),
+    limit(100)
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: CustomerReview[] = snapshot.docs.map((snap) => {
+        const data = snap.data();
+        const rawProject = String(data.projectType || "Full Edit");
+        const projectType: ReviewProjectType = (
+          REVIEW_PROJECT_TYPES as readonly string[]
+        ).includes(rawProject)
+          ? (rawProject as ReviewProjectType)
+          : "Full Edit";
+
+        const rawRating = Number(data.rating);
+        const rating = Number.isInteger(rawRating)
+          ? Math.min(5, Math.max(1, rawRating))
+          : 5;
+
+        return {
+          id: typeof data.id === "string" ? data.id : snap.id,
+          authorUid: typeof data.authorUid === "string" ? data.authorUid : "",
+          customerName:
+            typeof data.customerName === "string"
+              ? data.customerName.slice(0, 60)
+              : "Client",
+          quote:
+            typeof data.quote === "string" ? data.quote.slice(0, 600) : "",
+          projectType,
+          rating,
+          isPublished: data.isPublished !== false,
+          createdAtMs: toTimestampMs(data.createdAt),
+        };
+      });
+
+      list.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (structuredErr) {
+        if (onError) {
+          onError(
+            structuredErr instanceof Error
+              ? structuredErr
+              : new Error(String(structuredErr))
+          );
+        }
+      }
+    }
+  );
+}
+
+export interface CreateCustomerReviewInput {
+  customerName: string;
+  quote: string;
+  projectType: ReviewProjectType;
+  rating: number;
+}
+
+export async function createCustomerReview(
+  input: CreateCustomerReviewInput
+): Promise<CustomerReview> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error("Please sign in with Google before publishing your review.");
+  }
+
+  const customerName = input.customerName.trim().slice(0, 60);
+  const quote = input.quote.trim().slice(0, 600);
+  if (customerName.length < 1) {
+    throw new Error("Please enter your name.");
+  }
+  if (quote.length < 4) {
+    throw new Error("Please write a review quote (at least 4 characters).");
+  }
+
+  const projectType: ReviewProjectType = (
+    REVIEW_PROJECT_TYPES as readonly string[]
+  ).includes(input.projectType)
+    ? input.projectType
+    : "Full Edit";
+  const rating = Math.min(5, Math.max(1, Math.round(Number(input.rating) || 5)));
+
+  const randomSuffix =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID().replace(/[^a-zA-Z0-9]/g, "").slice(0, 10)
+      : Math.random().toString(36).slice(2, 12);
+  const id = `rev_${Date.now().toString(36)}_${randomSuffix}`;
+  const path = `reviews/${id}`;
+
+  const payload = {
+    id,
+    authorUid: currentUser.uid.slice(0, 128),
+    customerName,
+    quote,
+    projectType,
+    rating,
+    isPublished: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, "reviews", id), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return {
+    id,
+    authorUid: currentUser.uid,
+    customerName,
+    quote,
+    projectType,
+    rating,
+    isPublished: true,
+    createdAtMs: Date.now(),
+  };
+}
+
+export async function deleteCustomerReview(reviewId: string): Promise<void> {
+  const safeId = reviewId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 128);
+  if (!safeId) return;
+  const path = `reviews/${safeId}`;
+  try {
+    await deleteDoc(doc(db, "reviews", safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

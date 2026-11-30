@@ -1,8 +1,15 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      try {
+        if (localStorage.getItem("rudra_theme_mode") === "dark") {
+          document.documentElement.classList.add("dark");
+        }
+      } catch (e) {}
+    </script>
     <title>RUDRA EDITS — Collaborative Cloud Video Editing</title>
     <meta name="description" content="Collaborative cloud video editing suite with real-time WebSocket timelines and high-resolution project asset storage." />
     <meta property="og:title" content="RUDRA EDITS — Collaborative Cloud Video Editing" />
