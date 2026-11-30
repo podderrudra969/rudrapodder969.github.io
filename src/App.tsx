@@ -18,6 +18,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useStudioSocket } from "./hooks/useStudioSocket";
 import {
   auth,
+  consumePendingGoogleRedirect,
   loadOrCreateUserProfile,
   signInWithGoogle,
   signOutStudio,
@@ -192,6 +193,7 @@ export default function App() {
   } = useStudioSocket(roomId);
 
   useEffect(() => {
+    consumePendingGoogleRedirect().catch(() => null);
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) {
         userProfileRef.current = null;
@@ -205,6 +207,23 @@ export default function App() {
         userProfileRef.current = profile;
         setUserProfile(profile);
         updateLocalUserProfile(profile.displayName, profile.studioRole);
+        try {
+          const rawSaved = window.sessionStorage.getItem(
+            "rudra_pending_redirect_service"
+          );
+          if (rawSaved) {
+            window.sessionStorage.removeItem("rudra_pending_redirect_service");
+            const parsed = JSON.parse(rawSaved) as {
+              route?: StudioRoute;
+              room?: string;
+            };
+            if (parsed.route && parsed.route !== "not-found") {
+              setPendingService({ route: parsed.route, room: parsed.room });
+            }
+          }
+        } catch {
+          // Ignore storage restrictions
+        }
       } catch (err) {
         console.error("Failed to sync user profile:", err);
       } finally {
@@ -441,8 +460,26 @@ export default function App() {
     navigateTo("editor");
   };
 
-  const handleGoogleSignIn = async (): Promise<StudioUserProfile> => {
+  const handleGoogleSignIn = async (): Promise<StudioUserProfile | null> => {
+    if (pendingServiceRef.current) {
+      try {
+        window.sessionStorage.setItem(
+          "rudra_pending_redirect_service",
+          JSON.stringify(pendingServiceRef.current)
+        );
+      } catch {
+        // Ignore storage restrictions
+      }
+    }
     const fbUser = await signInWithGoogle();
+    if (!fbUser) {
+      return null;
+    }
+    try {
+      window.sessionStorage.removeItem("rudra_pending_redirect_service");
+    } catch {
+      // Ignore
+    }
     const profile = await loadOrCreateUserProfile(fbUser);
     userProfileRef.current = profile;
     setUserProfile(profile);

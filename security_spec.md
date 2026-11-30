@@ -5,12 +5,12 @@
 2. Customer reviews (`/reviews/{reviewId}`) never store email PII; each review stores `id`, `authorUid`, `customerName`, `quote`, `projectType`, `rating`, `isPublished`, `createdAt`, and `updatedAt`.
 3. Every document ID must match `^[a-zA-Z0-9_\-]+$` and stay within 128 chars.
 4. Users can only create and update their own `/users/{uid}` and `/users/{uid}/private/info` records; `uid` and `createdAt` are immutable after creation, and timestamps must equal `request.time`.
-5. Customer review creation requires verified authentication (`request.auth != null && request.auth.token.email_verified == true`), `authorUid == request.auth.uid`, `isPublished == true`, valid bounded fields, and `createdAt == request.time && updatedAt == request.time`.
+5. Authenticated writes require `request.auth != null` with either `request.auth.token.email_verified == true` or `request.auth.token.firebase.sign_in_provider == 'google.com'`; admin privileges strictly require `request.auth.token.email_verified == true`. Review creation enforces `authorUid == request.auth.uid`, `isPublished == true`, valid bounded fields, and `createdAt == request.time && updatedAt == request.time`.
 6. Public read/list queries on `/reviews` are constrained by `resource.data.isPublished == true` (no blanket reads).
 
 ## Dirty Dozen Adversarial Payloads (Expected: PERMISSION_DENIED)
 1. Unauthenticated write to `/users/{uid}` or `/reviews/{reviewId}`.
-2. Unverified email token writing `/users/{uid}` or `/reviews/{reviewId}`.
+2. Anonymous/unverified non-Google token or unverified admin-email spoof attempting privileged access on `/users/{uid}` or `/reviews/{reviewId}`.
 3. Spoofed `uid` or `authorUid` differing from `request.auth.uid`.
 4. Shadow field injection (`isAdmin: true`, `verified: true`, or `email: "x@y.com"`) on `/users/{uid}` or `/reviews/{reviewId}` create/update.
 5. Client-forged `createdAt` / `updatedAt` timestamp not equal to `request.time`.

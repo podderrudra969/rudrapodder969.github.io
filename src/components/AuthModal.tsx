@@ -1,7 +1,15 @@
 import React, { useEffect, useState } from "react";
-import type { StudioRole, StudioUserProfile } from "../lib/firebase";
+import {
+  AUTHORIZED_APP_URL,
+  classifyFirebaseAuthError,
+  FIREBASE_PROJECT_ID,
+  type ClassifiedAuthError,
+  type StudioRole,
+  type StudioUserProfile,
+} from "../lib/firebase";
+import { copyToClipboard } from "../lib/clipboard";
 import { staticUrl } from "../lib/api";
-import { Check, Lock, LogOut, ShieldCheck, X } from "lucide-react";
+import { Check, Copy, ExternalLink, Lock, LogOut, ShieldCheck, X } from "lucide-react";
 
 const ADMIN_EMAILS = new Set([
   "sungjinhu1977@gmail.com",
@@ -35,7 +43,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   );
   const [busy, setBusy] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [copiedDomain, setCopiedDomain] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<ClassifiedAuthError | null>(null);
 
   useEffect(() => {
     if (userProfile) {
@@ -47,6 +57,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   useEffect(() => {
     if (!open) {
       setErrorMsg(null);
+      setAuthError(null);
+      setCopiedDomain(false);
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -62,21 +74,28 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     Boolean(userProfile?.email && ADMIN_EMAILS.has(userProfile.email));
 
   const isServiceGate = Boolean(requiredServiceLabel && !userProfile);
+  const currentHost =
+    typeof window !== "undefined" ? window.location.hostname : "";
+  const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`;
+
+  const handleCopyDomain = async () => {
+    if (!currentHost) return;
+    await copyToClipboard(currentHost);
+    setCopiedDomain(true);
+    window.setTimeout(() => setCopiedDomain(false), 2000);
+  };
 
   const handleSignIn = async () => {
     setErrorMsg(null);
+    setAuthError(null);
     setBusy(true);
     try {
       await onGoogleSignIn();
       onClose();
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : "Sign-in was cancelled or failed.";
-      if (msg.includes("popup-closed-by-user")) {
-        setErrorMsg("Sign-in window was closed. Please try again to continue.");
-      } else {
-        setErrorMsg(msg);
-      }
+      const classified = classifyFirebaseAuthError(err);
+      setAuthError(classified);
+      setErrorMsg(classified.message);
     } finally {
       setBusy(false);
     }
@@ -179,10 +198,64 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 : "Sign in once with your Google account to use the Live Timeline, Cloud Vault, Order Desk, and Customer Reviews."}
             </p>
 
-            {errorMsg && (
-              <p className="rounded-[12px] bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-700 dark:text-rose-300">
-                {errorMsg}
-              </p>
+            {authError?.isUnauthorizedDomain ? (
+              <div className="rounded-[14px] bg-rose-500/[0.08] dark:bg-rose-500/[0.12] px-3.5 py-3 space-y-2.5 text-left shadow-[inset_0_0_0_0.5px_rgba(225,29,72,0.2)]">
+                <p className="text-xs font-semibold text-rose-700 dark:text-rose-200">
+                  Authorize {currentHost || "this domain"} for Google Sign-In
+                </p>
+                <p className="text-[11px] leading-relaxed text-slate-700 dark:text-zinc-300">
+                  Add{" "}
+                  <code className="rounded bg-black/10 dark:bg-white/10 px-1 py-0.5 font-mono text-[10px]">
+                    {currentHost || "your domain"}
+                  </code>{" "}
+                  in Firebase Console → Authentication → Settings → Authorized domains, or sign in on the authorized studio app.
+                </p>
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  {currentHost && (
+                    <button
+                      type="button"
+                      onClick={handleCopyDomain}
+                      className="inline-flex items-center gap-1 rounded-[10px] bg-white/80 dark:bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-slate-800 dark:text-zinc-100 hover:bg-white dark:hover:bg-white/15 transition-colors cursor-pointer"
+                    >
+                      {copiedDomain ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          <span>Copy domain</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                  <a
+                    href={firebaseAuthSettingsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-[10px] bg-white/80 dark:bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-slate-800 dark:text-zinc-100 hover:bg-white dark:hover:bg-white/15 transition-colors"
+                  >
+                    <span>Auth Settings</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                  <a
+                    href={AUTHORIZED_APP_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-[10px] bg-slate-900 text-white dark:bg-white dark:text-slate-950 px-2.5 py-1.5 text-[11px] font-medium hover:opacity-90 transition-opacity"
+                  >
+                    <span>Open Hosted App</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              </div>
+            ) : (
+              errorMsg && (
+                <p className="rounded-[12px] bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-700 dark:text-rose-300">
+                  {errorMsg}
+                </p>
+              )
             )}
 
             <div className="space-y-2.5 pt-1">
