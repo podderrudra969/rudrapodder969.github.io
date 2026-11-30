@@ -28,6 +28,7 @@ import {
 import { BottomAccessDock } from "@/components/ui/bottom-access-dock";
 import { LiquidGlassSurface } from "@/components/ui/liquid-glass-surface";
 import { Lock } from "lucide-react";
+import { downloadStudioMedia } from "./lib/download";
 import type { StudioAsset, TimelineClip } from "./types/studio";
 
 const PROTECTED_SERVICE_ROUTES = new Set<StudioRoute>([
@@ -156,6 +157,7 @@ export default function App() {
   } | null>(null);
   const pendingServiceRef = useRef<{ route: StudioRoute; room?: string } | null>(null);
   pendingServiceRef.current = pendingService;
+  const pendingDownloadAssetRef = useRef<StudioAsset | null>(null);
   const [overviewScrollProgress, setOverviewScrollProgress] = useState<number>(0);
 
   const {
@@ -296,6 +298,13 @@ export default function App() {
   }, [authLoading, userProfile, route]);
 
   useEffect(() => {
+    if (userProfile && pendingDownloadAssetRef.current) {
+      const assetToDownload = pendingDownloadAssetRef.current;
+      pendingDownloadAssetRef.current = null;
+      setRequiredServiceLabel(null);
+      setAuthModalOpen(false);
+      downloadStudioMedia(assetToDownload.url, assetToDownload.name);
+    }
     if (userProfile && pendingServiceRef.current) {
       const target = pendingServiceRef.current;
       setPendingService(null);
@@ -304,6 +313,17 @@ export default function App() {
       commitRouteNavigation(target.route, target.room);
     }
   }, [userProfile, commitRouteNavigation]);
+
+  const handleDownloadVaultAsset = useCallback((asset: StudioAsset) => {
+    if (!userProfileRef.current) {
+      pendingDownloadAssetRef.current = asset;
+      setPendingService(null);
+      setRequiredServiceLabel("Vault Video Downloads");
+      setAuthModalOpen(true);
+      return;
+    }
+    downloadStudioMedia(asset.url, asset.name);
+  }, []);
 
   const openOverview = useCallback(() => navigateTo("overview"), [navigateTo]);
   const openEditor = useCallback(() => navigateTo("editor"), [navigateTo]);
@@ -453,6 +473,7 @@ export default function App() {
           onOpenOrders={openOrders}
           onOpenReviews={openReviews}
           onOpenSupport={openSupport}
+          onDownloadVideo={handleDownloadVaultAsset}
           onScrollProgressChange={setOverviewScrollProgress}
         />
       )}
@@ -555,6 +576,7 @@ export default function App() {
           onAssetUploaded={registerLocalAsset}
           onAssetDeleted={removeLocalAsset}
           onInsertToTimeline={handleInsertAssetFromVault}
+          onDownloadAsset={handleDownloadVaultAsset}
         />
       )}
 
@@ -647,6 +669,7 @@ export default function App() {
           requiredServiceLabel={requiredServiceLabel}
           onClose={() => {
             setAuthModalOpen(false);
+            pendingDownloadAssetRef.current = null;
             if (!PROTECTED_SERVICE_ROUTES.has(route)) {
               setPendingService(null);
               setRequiredServiceLabel(null);

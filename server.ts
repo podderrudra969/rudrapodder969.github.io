@@ -538,6 +538,18 @@ async function startServer() {
     const stat = fs.statSync(filePath);
     const total = stat.size;
     const contentType = asset?.mimeType || "application/octet-stream";
+    const wantsDownload = req.query.download === "1" || req.query.download === "true";
+    const requestedName =
+      typeof req.query.filename === "string" && req.query.filename.trim()
+        ? req.query.filename.trim()
+        : asset?.name || filename;
+    const safeAsciiName =
+      requestedName.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 140) || "vault-asset";
+    const dispositionHeader = wantsDownload
+      ? {
+          "Content-Disposition": `attachment; filename="${safeAsciiName}"; filename*=UTF-8''${encodeURIComponent(requestedName)}`,
+        }
+      : {};
     const range = req.headers.range;
 
     if (range) {
@@ -554,6 +566,7 @@ async function startServer() {
         "Accept-Ranges": "bytes",
         "Content-Length": chunkSize,
         "Content-Type": contentType,
+        ...dispositionHeader,
       });
       fs.createReadStream(filePath, { start, end }).pipe(res);
     } else {
@@ -561,6 +574,7 @@ async function startServer() {
         "Content-Length": total,
         "Content-Type": contentType,
         "Accept-Ranges": "bytes",
+        ...dispositionHeader,
       });
       fs.createReadStream(filePath).pipe(res);
     }

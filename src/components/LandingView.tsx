@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Copy, Instagram, Mail, Play } from "lucide-react";
+import { Check, Copy, Download, Instagram, Mail, Play } from "lucide-react";
 import { mediaUrl, staticUrl } from "../lib/api";
 import { copyToClipboard } from "../lib/clipboard";
 import type { StudioAsset } from "../types/studio";
@@ -116,6 +116,7 @@ interface LandingViewProps {
   onOpenOrders: () => void;
   onOpenReviews?: () => void;
   onOpenSupport?: () => void;
+  onDownloadVideo?: (asset: StudioAsset) => void;
   onScrollProgressChange?: (progress: number) => void;
 }
 
@@ -128,6 +129,7 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
   onOpenOrders,
   onOpenReviews,
   onOpenSupport,
+  onDownloadVideo,
   onScrollProgressChange,
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -739,6 +741,19 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
                       {subtitle} · {video.fps} fps
                     </span>
                     <div className="flex items-center gap-3">
+                      {onDownloadVideo && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDownloadVideo(video);
+                          }}
+                          className="inline-flex items-center gap-1 text-[#dfe7e0]/85 hover:text-[#e0231c] transition-colors cursor-pointer uppercase tracking-[0.14em]"
+                        >
+                          <Download className="h-3 w-3" />
+                          <span>Download</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={(e) => {
@@ -815,6 +830,19 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
                         Vault Video Master · {video.fps} fps
                       </span>
                       <div className="flex items-center gap-3">
+                        {onDownloadVideo && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDownloadVideo(video);
+                            }}
+                            className="inline-flex items-center gap-1 text-[#dfe7e0]/85 hover:text-[#e0231c] transition-colors cursor-pointer uppercase tracking-[0.14em]"
+                          >
+                            <Download className="h-3 w-3" />
+                            <span>Download</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => {

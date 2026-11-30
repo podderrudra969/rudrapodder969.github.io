@@ -28,12 +28,12 @@ export const BottomAccessDock: React.FC<BottomAccessDockProps> = ({
   scrollProgress,
 }) => {
   return (
-    <div className="fixed bottom-2 sm:bottom-4 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1rem)] sm:w-auto max-w-[calc(100vw-1rem)] pointer-events-none">
+    <div className="fixed bottom-2 sm:bottom-4 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-0.75rem)] sm:w-auto max-w-[calc(100vw-0.75rem)] pointer-events-none">
       <nav
         aria-label="Studio workspace access bar"
-        className="pointer-events-auto relative overflow-hidden rounded-[22px] px-1.5 py-1 sm:px-2.5 sm:py-1.5 [transform:translate3d(0,0,0)] bg-white/[0.76] hover:bg-white/[0.84] dark:bg-[rgba(14,15,19,0.62)] dark:hover:bg-[rgba(18,19,24,0.68)] backdrop-blur-[40px] backdrop-saturate-[185%] transition-colors duration-200 shadow-[0_18px_44px_-12px_rgba(15,23,42,0.16),0_4px_14px_-4px_rgba(15,23,42,0.08),inset_0_0.5px_0_rgba(255,255,255,0.95)] dark:shadow-[0_20px_50px_-12px_rgba(0,0,0,0.72),0_4px_16px_-4px_rgba(0,0,0,0.45),inset_0_0.5px_0_rgba(255,255,255,0.11)]"
+        className="pointer-events-auto relative overflow-hidden rounded-[20px] sm:rounded-[22px] px-1 py-1 sm:px-2 sm:py-1.5 [transform:translate3d(0,0,0)] bg-white/[0.78] hover:bg-white/[0.86] dark:bg-[rgba(14,15,19,0.66)] dark:hover:bg-[rgba(18,19,24,0.72)] backdrop-blur-[40px] backdrop-saturate-[185%] transition-colors duration-200 shadow-[0_18px_44px_-12px_rgba(15,23,42,0.16),0_4px_14px_-4px_rgba(15,23,42,0.08),inset_0_0.5px_0_rgba(255,255,255,0.95)] dark:shadow-[0_20px_50px_-12px_rgba(0,0,0,0.72),0_4px_16px_-4px_rgba(0,0,0,0.45),inset_0_0.5px_0_rgba(255,255,255,0.11)]"
       >
-        <div className="relative z-10 flex items-center justify-between sm:justify-center gap-0.5 sm:gap-1.5">
+        <div className="relative z-10 grid grid-cols-6 sm:flex sm:items-center sm:justify-center gap-0.5 sm:gap-1">
           {ACCESS_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activeRoute === item.id;
@@ -42,19 +42,21 @@ export const BottomAccessDock: React.FC<BottomAccessDockProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => onNavigate(item.id)}
-                className={`relative inline-flex items-center justify-center gap-1 sm:gap-1.5 rounded-[16px] px-1.5 py-1.5 sm:px-3.5 sm:py-2 text-[10px] sm:text-xs font-medium whitespace-nowrap shrink-0 transition-[background-color,color,box-shadow] duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
+                className={`relative min-w-0 min-h-[42px] sm:min-h-0 flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 rounded-[14px] sm:rounded-[16px] px-0.5 py-1.5 sm:px-2.5 sm:py-2 md:px-3.5 text-[10px] sm:text-xs font-medium whitespace-nowrap sm:shrink-0 transition-[background-color,color,box-shadow] duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 ${
                   isActive
                     ? "bg-[#e0231c]/90 text-white shadow-[0_4px_16px_-4px_rgba(224,35,28,0.5)]"
                     : "text-slate-700 hover:text-slate-950 hover:bg-slate-900/[0.06] dark:text-[#e5e5ea] dark:hover:text-white dark:hover:bg-white/[0.09]"
                 }`}
               >
                 <Icon
-                  className={`h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0 ${
+                  className={`h-3.5 w-3.5 shrink-0 ${
                     isActive ? "text-white" : "text-[#e0231c]"
                   }`}
                 />
                 <span className="hidden md:inline">{item.label}</span>
-                <span className="md:hidden">{item.shortLabel}</span>
+                <span className="md:hidden leading-none tracking-tight truncate max-w-full">
+                  {item.shortLabel}
+                </span>
               </button>
             );
           })}

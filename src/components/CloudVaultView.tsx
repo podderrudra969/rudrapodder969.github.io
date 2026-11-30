@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { AssetType, StudioAsset } from "../types/studio";
 import { apiUrl, mediaUrl, staticUrl } from "../lib/api";
+import { downloadStudioMedia } from "../lib/download";
 import { formatBytes, formatShortTime } from "../lib/timecode";
 import {
   captureVideoThumbnailWithMediaRecorder,
@@ -29,6 +30,7 @@ interface CloudVaultViewProps {
   onAssetUploaded: (asset: StudioAsset) => void;
   onAssetDeleted: (assetId: string) => void;
   onInsertToTimeline: (asset: StudioAsset) => void;
+  onDownloadAsset?: (asset: StudioAsset) => void;
 }
 
 export const CloudVaultView: React.FC<CloudVaultViewProps> = ({
@@ -37,6 +39,7 @@ export const CloudVaultView: React.FC<CloudVaultViewProps> = ({
   onAssetUploaded,
   onAssetDeleted,
   onInsertToTimeline,
+  onDownloadAsset,
 }) => {
   const [filter, setFilter] = useState<"all" | AssetType>("all");
   const [query, setQuery] = useState("");
@@ -269,6 +272,14 @@ export const CloudVaultView: React.FC<CloudVaultViewProps> = ({
     if (res.ok) {
       onAssetDeleted(asset.id);
       if (selectedAsset?.id === asset.id) setSelectedAsset(null);
+    }
+  };
+
+  const triggerDownload = (asset: StudioAsset) => {
+    if (onDownloadAsset) {
+      onDownloadAsset(asset);
+    } else {
+      downloadStudioMedia(asset.url, asset.name);
     }
   };
 
@@ -527,17 +538,33 @@ export const CloudVaultView: React.FC<CloudVaultViewProps> = ({
                         </div>
 
                         <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-slate-900/[0.08] dark:border-white/[0.08]">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onInsertToTimeline(asset);
-                            }}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900/[0.06] hover:bg-primary px-3 py-1.5 text-xs font-medium text-slate-900 dark:bg-white/[0.08] dark:text-[#f5f5f7] hover:text-white shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.09)] transition-colors cursor-pointer"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            <span>Add to Timeline</span>
-                          </button>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onInsertToTimeline(asset);
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900/[0.06] hover:bg-primary px-3 py-1.5 text-xs font-medium text-slate-900 dark:bg-white/[0.08] dark:text-[#f5f5f7] hover:text-white shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.09)] transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              <span>Add to Timeline</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                triggerDownload(asset);
+                              }}
+                              aria-label={`Download ${asset.name}`}
+                              title={`Download ${asset.name}`}
+                              className="inline-flex items-center gap-1 rounded-lg bg-slate-900/[0.06] hover:bg-slate-900/[0.12] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.09)] transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <Download className="h-3.5 w-3.5 text-primary" />
+                              <span>Download</span>
+                            </button>
+                          </div>
 
                           {!asset.isDefault && (
                             <button
@@ -547,7 +574,7 @@ export const CloudVaultView: React.FC<CloudVaultViewProps> = ({
                                 handleDelete(asset);
                               }}
                               aria-label={`Delete ${asset.name}`}
-                              className="p-1.5 rounded-lg text-slate-500 dark:text-[#8e8e93] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/15 transition-colors cursor-pointer"
+                              className="p-1.5 rounded-lg text-slate-500 dark:text-[#8e8e93] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/15 transition-colors cursor-pointer shrink-0"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -708,14 +735,14 @@ export const CloudVaultView: React.FC<CloudVaultViewProps> = ({
                   <Plus className="h-3.5 w-3.5" />
                   <span>Send to Timeline</span>
                 </button>
-                <a
-                  href={mediaUrl(selectedAsset.url)}
-                  download={selectedAsset.name}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors"
+                <button
+                  type="button"
+                  onClick={() => triggerDownload(selectedAsset)}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors cursor-pointer"
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span>Download</span>
-                </a>
+                </button>
               </div>
             </aside>
           )}
