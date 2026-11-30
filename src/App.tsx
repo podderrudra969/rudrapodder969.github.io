@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { onAuthStateChanged } from "firebase/auth";
 import { TopNav, type StudioRoute } from "./components/TopNav";
 import { LandingView } from "./components/LandingView";
@@ -131,7 +131,19 @@ function getInitialRoute(): StudioRoute {
 }
 
 export default function App() {
-  const [route, setRoute] = useState<StudioRoute>(getInitialRoute);
+  const [initialRouteAtLoad] = useState<StudioRoute>(() => getInitialRoute());
+  const [route, setRoute] = useState<StudioRoute>(initialRouteAtLoad);
+  const routeRef = useRef<StudioRoute>(route);
+  routeRef.current = route;
+  const [hasMountedOverview, setHasMountedOverview] = useState<boolean>(
+    () => initialRouteAtLoad === "overview"
+  );
+  const savedOverviewScrollYRef = useRef<number>(0);
+  const prevRouteRef = useRef<StudioRoute>(route);
+  const getSavedOverviewScrollY = useCallback(
+    () => savedOverviewScrollYRef.current,
+    []
+  );
   const [roomId, setRoomId] = useState<string>(getInitialRoomId);
   const roomIdRef = useRef<string>(roomId);
   roomIdRef.current = roomId;
@@ -219,16 +231,37 @@ export default function App() {
 
   useEffect(() => {
     const onPopState = () => {
-      setRoute(getInitialRoute());
+      const next = getInitialRoute();
+      if (routeRef.current === "overview" && next !== "overview") {
+        savedOverviewScrollYRef.current = window.scrollY;
+      }
+      if (next === "overview") {
+        setHasMountedOverview(true);
+      }
+      setRoute(next);
       setRoomId(getInitialRoomId());
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
+  useLayoutEffect(() => {
+    const prev = prevRouteRef.current;
+    prevRouteRef.current = route;
+    if (prev === route) return;
+    if (route === "overview") {
+      setHasMountedOverview(true);
+    } else {
+      window.scrollTo({ top: 0, behavior: "auto" });
+    }
+  }, [route]);
+
   const commitRouteNavigation = useCallback(
     (nextRoute: StudioRoute, targetRoom?: string) => {
       if (nextRoute === "not-found") {
+        if (routeRef.current === "overview") {
+          savedOverviewScrollYRef.current = window.scrollY;
+        }
         setRoute("not-found");
         return;
       }
@@ -237,6 +270,14 @@ export default function App() {
         : roomIdRef.current;
       if (targetRoom) {
         setRoomId(cleanRoom);
+      }
+      if (routeRef.current === "overview" && nextRoute !== "overview") {
+        savedOverviewScrollYRef.current = window.scrollY;
+      } else if (routeRef.current === "overview" && nextRoute === "overview") {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      if (nextRoute === "overview") {
+        setHasMountedOverview(true);
       }
       setRoute(nextRoute);
       if (nextRoute !== "overview") {
@@ -463,19 +504,27 @@ export default function App() {
           onAuthAction={openAuthModal}
         />
 
-      {route === "overview" && (
-        <LandingView
-          assetCount={roomState?.assets.length ?? 5}
-          collaboratorCount={(roomState?.collaborators.length ?? 1)}
-          vaultVideos={roomState?.assets.filter((a) => a.type === "video")}
-          onOpenEditor={openEditor}
-          onOpenVault={openVault}
-          onOpenOrders={openOrders}
-          onOpenReviews={openReviews}
-          onOpenSupport={openSupport}
-          onDownloadVideo={handleDownloadVaultAsset}
-          onScrollProgressChange={setOverviewScrollProgress}
-        />
+      {hasMountedOverview && (
+        <div
+          className={route === "overview" ? "block" : "hidden"}
+          aria-hidden={route !== "overview"}
+        >
+          <LandingView
+            isActive={route === "overview"}
+            skipPreloader={initialRouteAtLoad !== "overview"}
+            getRestoreScrollY={getSavedOverviewScrollY}
+            assetCount={roomState?.assets.length ?? 5}
+            collaboratorCount={(roomState?.collaborators.length ?? 1)}
+            vaultVideos={roomState?.assets.filter((a) => a.type === "video")}
+            onOpenEditor={openEditor}
+            onOpenVault={openVault}
+            onOpenOrders={openOrders}
+            onOpenReviews={openReviews}
+            onOpenSupport={openSupport}
+            onDownloadVideo={handleDownloadVaultAsset}
+            onScrollProgressChange={setOverviewScrollProgress}
+          />
+        </div>
       )}
 
       {isServiceLocked && (

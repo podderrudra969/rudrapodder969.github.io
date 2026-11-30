@@ -44,6 +44,7 @@ export interface SanctuaryCallbacks {
 
 export interface SanctuaryController {
   setFocus: (index: number) => void;
+  setActive: (active: boolean) => void;
   jumpToSection: (index: number) => void;
   measureAnchors: () => void;
   destroy: () => void;
@@ -144,6 +145,7 @@ export function mountSanctuaryEngine(
   const vpH = () => document.documentElement.clientHeight || window.innerHeight || 720;
 
   let destroyed = false;
+  let engineActive = true;
   let running = false;
   let rafId = 0;
   let timerId = 0;
@@ -2735,16 +2737,20 @@ export function mountSanctuaryEngine(
   }
 
   const onMove = (e: PointerEvent) => {
+    if (!engineActive) return;
     RIG.tmx = (e.clientX / Math.max(1, vpW())) * 2 - 1;
     RIG.tmy = -((e.clientY / Math.max(1, vpH())) * 2 - 1);
   };
-  const onResize = () => resize();
+  const onResize = () => {
+    if (!engineActive) return;
+    resize();
+  };
   const onVisibility = () => {
-    if (document.hidden) {
+    if (document.hidden || !engineActive) {
       running = false;
       cancelAnimationFrame(rafId);
-      clearTimeout(timerId);
-    } else if (!running && !destroyed) {
+      if (stepIdx >= JOBS.length) clearTimeout(timerId);
+    } else if (!running && !destroyed && engineActive && stepIdx >= JOBS.length) {
       running = true;
       tPrev = performance.now();
       afterDraw(frame);
@@ -2754,10 +2760,10 @@ export function mountSanctuaryEngine(
     e.preventDefault();
     running = false;
     cancelAnimationFrame(rafId);
-    clearTimeout(timerId);
+    if (stepIdx >= JOBS.length) clearTimeout(timerId);
   };
   const onContextRestored = () => {
-    if (destroyed) return;
+    if (destroyed || !engineActive) return;
     resize();
     running = true;
     tPrev = performance.now();
@@ -2856,11 +2862,13 @@ export function mountSanctuaryEngine(
         window.addEventListener("resize", onResize, { passive: true });
         document.addEventListener("visibilitychange", onVisibility);
         resize();
-        running = true;
-        tPrev = performance.now();
         INTRO.t0 = REDUCE ? performance.now() - 4000 : performance.now();
         callbacks.onReady?.();
-        afterDraw(frame);
+        if (engineActive && !document.hidden) {
+          running = true;
+          tPrev = performance.now();
+          afterDraw(frame);
+        }
       }
     };
 
@@ -2887,6 +2895,42 @@ export function mountSanctuaryEngine(
   return {
     setFocus: (index: number) => {
       RIG.focus = index;
+    },
+    setActive: (active: boolean) => {
+      if (destroyed) return;
+      engineActive = active;
+      if (!active) {
+        running = false;
+        cancelAnimationFrame(rafId);
+        if (stepIdx >= JOBS.length) {
+          clearTimeout(timerId);
+        }
+        return;
+      }
+      if (stepIdx < JOBS.length) return;
+      resize();
+      const y = window.scrollY;
+      RIG.prog = progressFor(y);
+      RIG.smooth = RIG.prog;
+      fadeIn = 1;
+      RIG.intro = 1;
+      WORD.reveal = 1.4;
+      INTRO.t0 = performance.now() - 4000;
+
+      const curSec = Math.round(RIG.prog);
+      if (curSec !== activeSec) {
+        activeSec = curSec;
+        callbacks.onSectionChange?.(curSec);
+      }
+      const scrollFrac = clamp(y / Math.max(1, maxScroll), 0, 1);
+      lastScrollFrac = scrollFrac;
+      callbacks.onScrollFractionChange?.(scrollFrac);
+
+      if (!running && !document.hidden) {
+        running = true;
+        tPrev = performance.now();
+        afterDraw(frame);
+      }
     },
     jumpToSection: (index: number) => {
       measureAnchors();

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Download, Instagram, Mail, Play } from "lucide-react";
 import { mediaUrl, staticUrl } from "../lib/api";
 import { copyToClipboard } from "../lib/clipboard";
@@ -10,6 +10,8 @@ import {
   type SanctuaryController,
 } from "../lib/sanctuaryEngine";
 import { cvs, mulberry32 } from "../lib/sanctuaryTextures";
+
+let hasCompletedSanctuaryBoot = false;
 
 const INSTAGRAM_URL =
   "https://www.instagram.com/rudra_podder_?lqvp=bjRoNTlwb3NoMnE4";
@@ -108,6 +110,9 @@ const RAIL_LABELS = [
 ];
 
 interface LandingViewProps {
+  isActive?: boolean;
+  skipPreloader?: boolean;
+  getRestoreScrollY?: () => number;
   assetCount: number;
   collaboratorCount: number;
   vaultVideos?: StudioAsset[];
@@ -121,6 +126,9 @@ interface LandingViewProps {
 }
 
 export const LandingView: React.FC<LandingViewProps> = React.memo(({
+  isActive = true,
+  skipPreloader = false,
+  getRestoreScrollY,
   assetCount,
   collaboratorCount,
   vaultVideos,
@@ -132,6 +140,7 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
   onDownloadVideo,
   onScrollProgressChange,
 }) => {
+  const skipBootCurtain = skipPreloader || hasCompletedSanctuaryBoot;
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const grainRef = useRef<HTMLDivElement>(null);
@@ -140,9 +149,17 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
   const engineRef = useRef<SanctuaryController | null>(null);
   const scrollProgressCbRef = useRef(onScrollProgressChange);
   scrollProgressCbRef.current = onScrollProgressChange;
+  const isActiveRef = useRef<boolean>(isActive);
+  isActiveRef.current = isActive;
+  const getRestoreScrollYRef = useRef(getRestoreScrollY);
+  getRestoreScrollYRef.current = getRestoreScrollY;
+  const applyHeroExitRef = useRef<(() => void) | null>(null);
+  const startCursorRef = useRef<(() => void) | null>(null);
+  const stopCursorRef = useRef<(() => void) | null>(null);
+  const ensureHeroRevealedRef = useRef<(() => void) | null>(null);
 
-  const [loadPct, setLoadPct] = useState<number>(0);
-  const [ready, setReady] = useState<boolean>(false);
+  const [loadPct, setLoadPct] = useState<number>(skipBootCurtain ? 100 : 0);
+  const [ready, setReady] = useState<boolean>(() => skipBootCurtain);
   const [noWebgl, setNoWebgl] = useState<boolean>(false);
   const [activeSec, setActiveSec] = useState<number>(0);
   const [hoverChip, setHoverChip] = useState<number>(-1);
@@ -303,6 +320,7 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
 
     let heroExitActive = false;
     const applyHeroExit = () => {
+      if (!isActiveRef.current) return;
       const vh = window.innerHeight || 800;
       const t = Math.max(0, Math.min(1, window.scrollY / Math.max(1, vh * 0.58)));
       if (t <= 0) {
@@ -331,36 +349,59 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
         o.el.style.pointerEvents = a < 0.05 ? "none" : "";
       });
     };
+    applyHeroExitRef.current = applyHeroExit;
     window.addEventListener("scroll", applyHeroExit, { passive: true });
     window.addEventListener("resize", applyHeroExit, { passive: true });
 
     // Custom pointer follower
     let cursorRaf = 0;
+    let cursorRunning = false;
     const dot = cursorRef.current;
     let cx = (window.innerWidth || 1280) / 2;
     let cy = (window.innerHeight || 720) / 2;
     let tx = cx;
     let ty = cy;
     const onPointerMove = (e: PointerEvent) => {
+      if (!isActiveRef.current) return;
       tx = e.clientX;
       ty = e.clientY;
     };
     const onCursorOver = (e: Event) => {
+      if (!isActiveRef.current) return;
       const target = e.target as HTMLElement | null;
       if (!dot || !target) return;
       if (target.closest("[data-cursor]")) dot.classList.add("act");
       else dot.classList.remove("act");
     };
+    const tickCursor = () => {
+      if (!cursorRunning || !dot || !isActiveRef.current) {
+        cursorRunning = false;
+        return;
+      }
+      cx += (tx - cx) * 0.18;
+      cy += (ty - cy) * 0.18;
+      dot.style.transform = `translate3d(${cx.toFixed(1)}px,${cy.toFixed(1)}px,0)`;
+      cursorRaf = requestAnimationFrame(tickCursor);
+    };
+    const startCursorLoop = () => {
+      if (isCoarse || !dot || cursorRunning || !isActiveRef.current) return;
+      cursorRunning = true;
+      cursorRaf = requestAnimationFrame(tickCursor);
+    };
+    const stopCursorLoop = () => {
+      cursorRunning = false;
+      cancelAnimationFrame(cursorRaf);
+      dot?.classList.remove("act");
+    };
+    startCursorRef.current = startCursorLoop;
+    stopCursorRef.current = stopCursorLoop;
+
     if (!isCoarse && dot) {
       window.addEventListener("pointermove", onPointerMove, { passive: true });
       root.addEventListener("pointerover", onCursorOver, { passive: true });
-      const tickCursor = () => {
-        cx += (tx - cx) * 0.18;
-        cy += (ty - cy) * 0.18;
-        dot.style.transform = `translate3d(${cx.toFixed(1)}px,${cy.toFixed(1)}px,0)`;
-        cursorRaf = requestAnimationFrame(tickCursor);
-      };
-      cursorRaf = requestAnimationFrame(tickCursor);
+      if (isActiveRef.current) {
+        startCursorLoop();
+      }
     }
 
     // Vault videos play natively inside Chapter 02 frames without static JPG cloth overlays
@@ -370,10 +411,23 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
       root.querySelectorAll<HTMLElement>("[data-cam]")
     );
     let heroRevealed = false;
+    const ensureHeroRevealedImmediate = () => {
+      root
+        .querySelectorAll<HTMLElement>(
+          "#sanctuary-hero [data-rv], #sanctuary-hero .sanctuary-mask-line"
+        )
+        .forEach((el) => el.classList.add("rv-in"));
+    };
+    ensureHeroRevealedRef.current = ensureHeroRevealedImmediate;
+
     const revealHero = (immediate = false) => {
       if (heroRevealed) return;
       heroRevealed = true;
-      const delay = immediate || reduceMotion ? 0 : 180;
+      if (immediate || reduceMotion) {
+        ensureHeroRevealedImmediate();
+        return;
+      }
+      const delay = 180;
       const t = window.setTimeout(() => {
         root
           .querySelectorAll<HTMLElement>(
@@ -382,13 +436,17 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
           .forEach((el, idx) => {
             const id = window.setTimeout(
               () => el.classList.add("rv-in"),
-              reduceMotion ? 0 : 90 + idx * 85
+              90 + idx * 85
             );
             revealTimers.push(id);
           });
       }, delay);
       revealTimers.push(t);
     };
+
+    if (skipBootCurtain) {
+      revealHero(true);
+    }
 
     const engine = mountSanctuaryEngine(canvas, sectionEls, {
       onProgress: (pct) => {
@@ -398,10 +456,12 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
         }
       },
       onReady: () => {
+        hasCompletedSanctuaryBoot = true;
         setReady(true);
-        revealHero(false);
+        revealHero(skipBootCurtain);
       },
       onFallback: () => {
+        hasCompletedSanctuaryBoot = true;
         setNoWebgl(true);
         setReady(true);
         heroRevealed = true;
@@ -412,10 +472,12 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
       onSectionChange: (index) => setActiveSec(index),
       onScrollFractionChange: (fraction) => scrollProgressCbRef.current?.(fraction),
     });
+    engine.setActive(isActiveRef.current);
     engineRef.current = engine;
 
     // Fallback safety timeout so preloader never locks if fonts hang
     const safetyTid = window.setTimeout(() => {
+      hasCompletedSanctuaryBoot = true;
       setReady(true);
       revealHero(true);
     }, 2200);
@@ -428,12 +490,40 @@ export const LandingView: React.FC<LandingViewProps> = React.memo(({
       window.removeEventListener("resize", applyHeroExit);
       window.removeEventListener("pointermove", onPointerMove);
       root.removeEventListener("pointerover", onCursorOver);
-      cancelAnimationFrame(cursorRaf);
+      stopCursorLoop();
+      applyHeroExitRef.current = null;
+      startCursorRef.current = null;
+      stopCursorRef.current = null;
+      ensureHeroRevealedRef.current = null;
       engine.destroy();
       engineRef.current = null;
       scrollProgressCbRef.current?.(0);
     };
   }, []);
+
+  useLayoutEffect(() => {
+    isActiveRef.current = isActive;
+    if (!isActive) {
+      for (const el of Object.values(plateVideoRefs.current)) {
+        if (el && !el.paused) {
+          el.pause();
+        }
+      }
+      setPlayingVideoId(null);
+      stopCursorRef.current?.();
+      engineRef.current?.setActive(false);
+      return;
+    }
+
+    const restoreY = getRestoreScrollYRef.current?.() ?? 0;
+    if (Math.abs(window.scrollY - restoreY) > 1) {
+      window.scrollTo({ top: restoreY, behavior: "auto" });
+    }
+    ensureHeroRevealedRef.current?.();
+    applyHeroExitRef.current?.();
+    engineRef.current?.setActive(true);
+    startCursorRef.current?.();
+  }, [isActive]);
 
   const jumpToChapter = (index: number) => {
     engineRef.current?.jumpToSection(index);
