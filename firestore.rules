@@ -29,14 +29,21 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isAdmin() {
+    function isBootstrappedAdmin() {
       return request.auth != null
         && request.auth.token.email_verified == true
         && (
           request.auth.token.email == 'sungjinhu1977@gmail.com' ||
-          request.auth.token.email == 'podderrudra969@gmail.com' ||
-          exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+          request.auth.token.email == 'podderrudra969@gmail.com'
         );
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        request.auth != null
+        && request.auth.token.email_verified == true
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
     }
 
     function isValidUserPublic(data, userId) {
@@ -120,6 +127,89 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidOrder(data, orderId) {
+      return data.keys().hasAll([
+          'orderId',
+          'ownerUid',
+          'customerName',
+          'customerEmail',
+          'taskTitle',
+          'editType',
+          'deliveryFormat',
+          'instructions',
+          'forwardTarget',
+          'emailDispatchStatus',
+          'status',
+          'attachmentSummaries',
+          'attachmentUrls',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'orderId',
+          'ownerUid',
+          'customerName',
+          'customerEmail',
+          'taskTitle',
+          'editType',
+          'deliveryFormat',
+          'instructions',
+          'forwardTarget',
+          'emailDispatchStatus',
+          'dispatchNote',
+          'status',
+          'attachmentSummaries',
+          'attachmentUrls',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.orderId is string
+        && data.orderId == orderId
+        && isValidId(data.orderId)
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.customerName is string
+        && data.customerName.size() >= 1
+        && data.customerName.size() <= 60
+        && data.customerEmail is string
+        && data.customerEmail.size() >= 3
+        && data.customerEmail.size() <= 160
+        && data.taskTitle is string
+        && data.taskTitle.size() >= 1
+        && data.taskTitle.size() <= 140
+        && data.editType is string
+        && data.editType.size() >= 1
+        && data.editType.size() <= 80
+        && data.deliveryFormat is string
+        && data.deliveryFormat.size() >= 1
+        && data.deliveryFormat.size() <= 80
+        && data.instructions is string
+        && data.instructions.size() >= 1
+        && data.instructions.size() <= 4000
+        && data.forwardTarget is string
+        && data.forwardTarget.size() >= 3
+        && data.forwardTarget.size() <= 160
+        && data.emailDispatchStatus is string
+        && data.emailDispatchStatus in [
+          'smtp_sent',
+          'resend_sent',
+          'webhook_sent',
+          'queued_for_mail_client'
+        ]
+        && (!('dispatchNote' in data) || (data.dispatchNote is string && data.dispatchNote.size() <= 500))
+        && data.status is string
+        && data.status in ['Queued', 'In Progress', 'Completed']
+        && data.attachmentSummaries is list
+        && data.attachmentSummaries.size() <= 12
+        && (data.attachmentSummaries.size() == 0 || (data.attachmentSummaries[0] is string && data.attachmentSummaries[0].size() <= 240))
+        && data.attachmentUrls is list
+        && data.attachmentUrls.size() <= 12
+        && (data.attachmentUrls.size() == 0 || (data.attachmentUrls[0] is string && data.attachmentUrls[0].size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Connection probe document
     match /test/{docId} {
       allow get: if docId == 'connection';
@@ -197,6 +287,32 @@ service cloud.firestore {
       allow delete: if isValidId(reviewId)
         && isSignedIn()
         && (isOwner(existing().authorUid) || isAdmin());
+    }
+
+    // Customer Editing Orders (owner + verified studio admins only)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId)
+        && (isAdmin() || (resource != null && isOwner(existing().ownerUid)));
+      allow list: if (isBootstrappedAdmin() && resource.data.ownerUid is string)
+        || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(orderId)
+        && isSignedIn()
+        && isValidOrder(incoming(), orderId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().status == 'Queued'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(orderId)
+        && isSignedIn()
+        && isValidOrder(incoming(), orderId)
+        && (existing().status != 'Completed' || isAdmin())
+        && incoming().orderId == existing().orderId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'emailDispatchStatus', 'dispatchNote', 'updatedAt']);
+      allow delete: if isValidId(orderId) && isAdmin();
     }
   }
 }

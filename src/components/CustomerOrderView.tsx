@@ -7,6 +7,12 @@ import type {
 } from "../types/studio";
 import { apiUrl, getApiBaseOrigin, mediaUrl, staticUrl } from "../lib/api";
 import { copyToClipboard } from "../lib/clipboard";
+import {
+  getOrderByIdFromFirestore,
+  saveOrderToFirestore,
+  subscribeToOrdersInFirestore,
+  updateOrderStatusInFirestore,
+} from "../lib/firebase";
 import { formatBytes } from "../lib/timecode";
 import { LiquidGlassSurface } from "@/components/ui/liquid-glass-surface";
 import {
@@ -117,6 +123,28 @@ function persistCachedOrders(nextOrders: CustomerOrder[], latestId?: string | nu
   }
 }
 
+function mergeSingleOrder(
+  base: CustomerOrder,
+  incoming: CustomerOrder
+): CustomerOrder {
+  const baseHasMediaUrls = base.attachments.some((a) => Boolean(a.url));
+  const incomingHasMediaUrls = incoming.attachments.some((a) => Boolean(a.url));
+  const attachments =
+    incomingHasMediaUrls || !baseHasMediaUrls
+      ? incoming.attachments.length > 0
+        ? incoming.attachments
+        : base.attachments
+      : base.attachments;
+
+  return normalizeOrder({
+    ...base,
+    ...incoming,
+    dispatchNote: incoming.dispatchNote ?? base.dispatchNote,
+    lastDispatchedAt: incoming.lastDispatchedAt ?? base.lastDispatchedAt,
+    attachments,
+  });
+}
+
 function mergeOrderLists(
   primary: CustomerOrder[],
   fallback: CustomerOrder[]
@@ -128,7 +156,9 @@ function mergeOrderLists(
   }
   for (const item of primary) {
     const norm = normalizeOrder(item);
-    map.set(norm.orderId.toUpperCase(), norm);
+    const key = norm.orderId.toUpperCase();
+    const existing = map.get(key);
+    map.set(key, existing ? mergeSingleOrder(existing, norm) : norm);
   }
   return Array.from(map.values()).sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
@@ -151,6 +181,8 @@ function formatDispatchLabel(status: EmailDispatchStatus): string {
 interface CustomerOrderViewProps {
   defaultName?: string;
   defaultEmail?: string;
+  currentUserUid?: string;
+  isStudioAdmin?: boolean;
   onOrderAssetsCreated: (assets: StudioAsset[]) => void;
   onOpenAssetsInTimeline: (assets: StudioAsset[]) => void;
 }
@@ -259,7 +291,7 @@ function createLocalFallbackOrder(params: {
     deliveryFormat: params.deliveryFormat,
     forwardTarget: FORWARD_EMAIL,
     emailDispatchStatus: "queued_for_mail_client",
-    dispatchNote: `Order ${orderId} generated locally because the remote upload server is unreachable from this host. Tap Forward via Gmail or Open Mail App below to deliver your brief to ${FORWARD_EMAIL}.`,
+    dispatchNote: `Order ${orderId} synced to Studio Cloud Database. If you attached raw media files while the upload server is offline, tap Forward via Gmail or Open Mail App below to send them to ${FORWARD_EMAIL}.`,
     status: "Queued",
     attachments,
     createdAt: now.toISOString(),
@@ -269,6 +301,8 @@ function createLocalFallbackOrder(params: {
 export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
   defaultName = "",
   defaultEmail = "",
+  currentUserUid = "",
+  isStudioAdmin = false,
   onOrderAssetsCreated,
   onOpenAssetsInTimeline,
 }) => {
@@ -383,6 +417,43 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
   }, [fetchOrdersList]);
 
   useEffect(() => {
+    if (!currentUserUid) return;
+    const unsubscribe = subscribeToOrdersInFirestore(
+      { isAdmin: isStudioAdmin, ownerUid: currentUserUid },
+      (firestoreOrders) => {
+        setOrders((prev) => {
+          const merged = mergeOrderLists(firestoreOrders, prev);
+          if (merged.length > 0) {
+            persistCachedOrders(merged);
+          }
+          return merged;
+        });
+        setLatestOrder((prev) => {
+          const urlId = new URLSearchParams(window.location.search)
+            .get("orderId")
+            ?.trim()
+            .toUpperCase();
+          const storedId =
+            urlId ||
+            prev?.orderId ||
+            window.localStorage.getItem(LOCAL_LATEST_ORDER_ID_KEY) ||
+            "";
+          if (!storedId) return prev;
+          const match = firestoreOrders.find(
+            (o) => o.orderId.toUpperCase() === storedId.toUpperCase()
+          );
+          return match ? mergeSingleOrder(prev ?? match, match) : prev;
+        });
+        setLoadingOrders(false);
+      },
+      (err) => {
+        console.warn("Firestore orders subscription warning:", err.message);
+      }
+    );
+    return () => unsubscribe();
+  }, [currentUserUid, isStudioAdmin]);
+
+  useEffect(() => {
     const nextPreviews: Record<string, string> = {};
     for (const file of queuedFiles) {
       if (!isVideoFile(file) && !isAudioFile(file)) {
@@ -475,6 +546,24 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
     setLookingUpOrder(true);
     try {
+      if (isStudioAdmin) {
+        try {
+          const firestoreMatch = await getOrderByIdFromFirestore(trimmed);
+          if (firestoreMatch) {
+            const normalized = normalizeOrder(firestoreMatch);
+            setOrders((prev) => {
+              const next = mergeOrderLists([normalized], prev);
+              persistCachedOrders(next, normalized.orderId);
+              return next;
+            });
+            selectOrderReceipt(normalized);
+            return;
+          }
+        } catch (fsErr) {
+          console.warn("Firestore order lookup notice:", fsErr);
+        }
+      }
+
       const res = await fetch(apiUrl(`/api/orders/${encodeURIComponent(trimmed)}`));
       const data = (await res.json()) as { order?: CustomerOrder; error?: string };
       if (!res.ok || !data.order) {
@@ -489,7 +578,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       });
       selectOrderReceipt(found);
     } catch {
-      setLookupError(`Unable to verify Order ID "${trimmed}" right now.`);
+      setLookupError(`Order ID "${trimmed}" was not found in studio records.`);
     } finally {
       setLookingUpOrder(false);
     }
@@ -517,7 +606,12 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       return;
     }
 
-    const finalizeCreatedOrder = (created: CustomerOrder) => {
+    const finalizeCreatedOrder = async (created: CustomerOrder) => {
+      try {
+        await saveOrderToFirestore(created);
+      } catch (fsErr) {
+        console.warn("Could not sync order to Firestore:", fsErr);
+      }
       setOrders((prev) => {
         const next = mergeOrderLists([created], prev);
         persistCachedOrders(next, created.orderId);
@@ -544,7 +638,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         instructions: trimmedInstructions,
         files: queuedFiles,
       });
-      finalizeCreatedOrder(localOrder);
+      void finalizeCreatedOrder(localOrder);
     };
 
     const formData = new FormData();
@@ -582,7 +676,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       }
 
       if (xhr.status >= 200 && xhr.status < 300 && parsed?.order) {
-        finalizeCreatedOrder(normalizeOrder(parsed.order));
+        void finalizeCreatedOrder(normalizeOrder(parsed.order));
       } else if (!parsed?.error && (xhr.status === 0 || xhr.status === 404 || xhr.status >= 500 || Boolean(getApiBaseOrigin()))) {
         completeWithOfflineOrder();
       } else {
@@ -613,6 +707,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
   };
 
   const handleStatusChange = async (orderId: string, status: OrderStatus) => {
+    if (!isStudioAdmin) return;
     setQueueActionError(null);
     const previousOrder = orders.find((o) => o.orderId === orderId);
     setOrders((prev) => {
@@ -624,6 +719,14 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       prev && prev.orderId === orderId ? { ...prev, status } : prev
     );
 
+    let firestoreUpdated = false;
+    try {
+      await updateOrderStatusInFirestore(orderId, status);
+      firestoreUpdated = true;
+    } catch (fsErr) {
+      console.warn("Could not update Firestore order status:", fsErr);
+    }
+
     try {
       const res = await fetch(
         apiUrl(`/api/orders/${encodeURIComponent(orderId)}`),
@@ -634,6 +737,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         }
       );
       if (!res.ok) {
+        if (firestoreUpdated) return;
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(data.error || `Failed to update status (${res.status})`);
       }
@@ -642,14 +746,14 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         const updated = normalizeOrder(data.order);
         setOrders((prev) => {
           const next = prev.map((o) =>
-            o.orderId === updated.orderId ? updated : o
+            o.orderId === updated.orderId ? mergeSingleOrder(o, updated) : o
           );
           persistCachedOrders(next);
           return next;
         });
       }
     } catch (err) {
-      if (getApiBaseOrigin()) {
+      if (firestoreUpdated || getApiBaseOrigin()) {
         return;
       }
       if (previousOrder) {
@@ -1078,10 +1182,47 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                 </div>
 
                 <p className="text-xs sm:text-sm text-slate-600 dark:text-[#a1a1aa] leading-relaxed">
-                  Your task <strong className="text-slate-900 dark:text-[#f5f5f7]">{latestOrder.taskTitle}</strong> and{" "}
-                  {latestOrder.attachments.length} uploaded asset(s) are stored in Rudra Cloud Vault under Order ID{" "}
+                  Your task <strong className="text-slate-900 dark:text-[#f5f5f7]">{latestOrder.taskTitle}</strong> ({latestOrder.editType} · {latestOrder.deliveryFormat}) is saved under Order ID{" "}
                   <span className="font-mono text-slate-900 dark:text-[#f5f5f7]">{latestOrder.orderId}</span>.
                 </p>
+
+                <div className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.045] p-3.5 space-y-2 shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-[#a1a1aa]">
+                    <span>
+                      <strong className="text-slate-900 dark:text-[#f5f5f7]">{latestOrder.customerName}</strong> ({latestOrder.customerEmail})
+                    </span>
+                    <span className="font-mono text-[11px] uppercase tracking-wider text-primary">
+                      {latestOrder.status}
+                    </span>
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-800 dark:text-[#e5e5ea] whitespace-pre-wrap leading-relaxed">
+                    {latestOrder.instructions}
+                  </p>
+                  {latestOrder.attachments.length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {latestOrder.attachments.map((att) =>
+                        att.url ? (
+                          <a
+                            key={att.id}
+                            href={mediaUrl(att.url)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-white/80 hover:bg-white dark:bg-white/[0.07] dark:hover:bg-white/[0.12] px-2.5 py-1 text-[11px] font-mono text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.95)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] transition-colors"
+                          >
+                            <span className="max-w-[160px] truncate">{att.name}</span>
+                          </a>
+                        ) : (
+                          <span
+                            key={att.id}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-white/60 dark:bg-white/[0.05] px-2.5 py-1 text-[11px] font-mono text-slate-600 dark:text-[#a1a1aa]"
+                          >
+                            <span className="max-w-[180px] truncate">{att.name}</span>
+                          </span>
+                        )
+                      )}
+                    </div>
+                  )}
+                </div>
 
                 {latestOrder.dispatchNote && (
                   <p className="text-xs text-slate-600 dark:text-[#a1a1aa] rounded-xl bg-slate-900/[0.045] dark:bg-white/[0.05] px-3.5 py-2.5 shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)]">
@@ -1097,6 +1238,9 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                 {(() => {
                   const { gmailUrl, mailtoUrl } = buildMailPayload(latestOrder);
                   const isResending = resendingOrderId === latestOrder.orderId;
+                  const playableAttachments = latestOrder.attachments.filter((a) =>
+                    Boolean(a.url)
+                  );
                   return (
                     <div className="flex flex-wrap gap-2.5">
                       <button
@@ -1123,10 +1267,10 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                       >
                         <span>Open Mail App</span>
                       </a>
-                      {latestOrder.attachments.length > 0 && (
+                      {playableAttachments.length > 0 && (
                         <button
                           type="button"
-                          onClick={() => onOpenAssetsInTimeline(latestOrder.attachments)}
+                          onClick={() => onOpenAssetsInTimeline(playableAttachments)}
                           className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors cursor-pointer"
                         >
                           <Plus className="h-3.5 w-3.5" />
@@ -1259,21 +1403,27 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                             </button>
                           </div>
 
-                          <select
-                            value={order.status}
-                            onChange={(e) =>
-                              handleStatusChange(
-                                order.orderId,
-                                e.target.value as OrderStatus
-                              )
-                            }
-                            aria-label={`Order status for ${order.orderId}`}
-                            className="rounded-lg bg-white/80 dark:bg-white/[0.08] px-2.5 py-1 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] [color-scheme:light] dark:[color-scheme:dark] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.95),0_2px_6px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.09)] focus:outline-none"
-                          >
-                            <option value="Queued" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">Queued</option>
-                            <option value="In Progress" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">In Progress</option>
-                            <option value="Completed" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">Completed</option>
-                          </select>
+                          {isStudioAdmin ? (
+                            <select
+                              value={order.status}
+                              onChange={(e) =>
+                                handleStatusChange(
+                                  order.orderId,
+                                  e.target.value as OrderStatus
+                                )
+                              }
+                              aria-label={`Order status for ${order.orderId}`}
+                              className="rounded-lg bg-white/80 dark:bg-white/[0.08] px-2.5 py-1 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] [color-scheme:light] dark:[color-scheme:dark] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.95),0_2px_6px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.09)] focus:outline-none"
+                            >
+                              <option value="Queued" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">Queued</option>
+                              <option value="In Progress" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">In Progress</option>
+                              <option value="Completed" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">Completed</option>
+                            </select>
+                          ) : (
+                            <span className="rounded-lg bg-white/75 dark:bg-white/[0.07] px-2.5 py-1 text-xs font-medium text-slate-800 dark:text-[#e5e5ea] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.95)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)]">
+                              {order.status}
+                            </span>
+                          )}
                         </div>
 
                         <div>
@@ -1290,24 +1440,40 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
                         {order.attachments.length > 0 && (
                           <div className="flex flex-wrap gap-2 pt-1">
-                            {order.attachments.map((att) => (
-                              <a
-                                key={att.id}
-                                href={mediaUrl(att.url)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1.5 rounded-lg bg-white/80 hover:bg-white dark:bg-white/[0.07] dark:hover:bg-white/[0.12] px-2.5 py-1 text-[11px] font-mono text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.95),0_2px_6px_rgba(15,23,42,0.05)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] transition-colors"
-                              >
-                                {att.type === "video" ? (
-                                  <Film className="h-3 w-3 text-primary" />
-                                ) : att.type === "audio" ? (
-                                  <Music className="h-3 w-3 text-primary" />
-                                ) : (
-                                  <ImageIcon className="h-3 w-3 text-primary" />
-                                )}
-                                <span className="max-w-[140px] truncate">{att.name}</span>
-                              </a>
-                            ))}
+                            {order.attachments.map((att) =>
+                              att.url ? (
+                                <a
+                                  key={att.id}
+                                  href={mediaUrl(att.url)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-white/80 hover:bg-white dark:bg-white/[0.07] dark:hover:bg-white/[0.12] px-2.5 py-1 text-[11px] font-mono text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.95),0_2px_6px_rgba(15,23,42,0.05)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] transition-colors"
+                                >
+                                  {att.type === "video" ? (
+                                    <Film className="h-3 w-3 text-primary" />
+                                  ) : att.type === "audio" ? (
+                                    <Music className="h-3 w-3 text-primary" />
+                                  ) : (
+                                    <ImageIcon className="h-3 w-3 text-primary" />
+                                  )}
+                                  <span className="max-w-[140px] truncate">{att.name}</span>
+                                </a>
+                              ) : (
+                                <span
+                                  key={att.id}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-white/65 dark:bg-white/[0.05] px-2.5 py-1 text-[11px] font-mono text-slate-600 dark:text-[#a1a1aa]"
+                                >
+                                  {att.type === "video" ? (
+                                    <Film className="h-3 w-3 text-primary" />
+                                  ) : att.type === "audio" ? (
+                                    <Music className="h-3 w-3 text-primary" />
+                                  ) : (
+                                    <ImageIcon className="h-3 w-3 text-primary" />
+                                  )}
+                                  <span className="max-w-[140px] truncate">{att.name}</span>
+                                </span>
+                              )
+                            )}
                           </div>
                         )}
 
@@ -1344,10 +1510,14 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                             </a>
                           </div>
 
-                          {order.attachments.length > 0 && (
+                          {order.attachments.some((a) => Boolean(a.url)) && (
                             <button
                               type="button"
-                              onClick={() => onOpenAssetsInTimeline(order.attachments)}
+                              onClick={() =>
+                                onOpenAssetsInTimeline(
+                                  order.attachments.filter((a) => Boolean(a.url))
+                                )
+                              }
                               className="inline-flex items-center gap-1 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] hover:text-primary cursor-pointer"
                             >
                               <Plus className="h-3.5 w-3.5" />

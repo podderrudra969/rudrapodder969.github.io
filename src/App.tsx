@@ -675,8 +675,12 @@ export default function App() {
         <CustomerOrderView
           defaultName={userProfile?.displayName ?? ""}
           defaultEmail={userProfile?.email ?? ""}
+          currentUserUid={userProfile?.uid ?? ""}
+          isStudioAdmin={isStudioAdminEmail(userProfile?.email)}
           onOrderAssetsCreated={(created) => {
-            for (const asset of created) registerLocalAsset(asset);
+            for (const asset of created) {
+              if (asset.url) registerLocalAsset(asset);
+            }
           }}
           onOpenAssetsInTimeline={(orderAssets) => {
             let offset =

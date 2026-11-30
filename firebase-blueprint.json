@@ -139,6 +139,123 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CustomerOrder": {
+      "title": "CustomerOrder",
+      "description": "Synced customer editing order visible to the order owner and verified studio admins.",
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "description": "Tracked studio order identifier (e.g. RDR-261130-7AFA).",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the customer who submitted the order.",
+          "maxLength": 128
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Customer display name.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "customerEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "taskTitle": {
+          "type": "string",
+          "description": "Short editing task title.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "editType": {
+          "type": "string",
+          "description": "Requested editing scope or discipline.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "deliveryFormat": {
+          "type": "string",
+          "description": "Target export format.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "instructions": {
+          "type": "string",
+          "description": "Detailed customer editing brief.",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "forwardTarget": {
+          "type": "string",
+          "description": "Studio email dispatch target.",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "emailDispatchStatus": {
+          "type": "string",
+          "enum": [
+            "smtp_sent",
+            "resend_sent",
+            "webhook_sent",
+            "queued_for_mail_client"
+          ],
+          "description": "Email forwarding state for the order."
+        },
+        "dispatchNote": {
+          "type": "string",
+          "description": "Optional delivery or sync status note.",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Queued",
+            "In Progress",
+            "Completed"
+          ],
+          "description": "Studio production queue status."
+        },
+        "attachmentSummaries": {
+          "type": "array",
+          "description": "Bounded list of attached media summaries (max 12)."
+        },
+        "attachmentUrls": {
+          "type": "array",
+          "description": "Bounded list of uploaded media URLs when stored on studio server (max 12)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orderId",
+        "ownerUid",
+        "customerName",
+        "customerEmail",
+        "taskTitle",
+        "editType",
+        "deliveryFormat",
+        "instructions",
+        "forwardTarget",
+        "emailDispatchStatus",
+        "status",
+        "attachmentSummaries",
+        "attachmentUrls",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -153,6 +270,10 @@
     "/reviews/{reviewId}": {
       "schema": { "$ref": "#/entities/CustomerReview" },
       "description": "Permanent customer review boxes displaying customer name and quote."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/CustomerOrder" },
+      "description": "Customer editing orders accessible only to the submitting customer and verified studio admins."
     }
   }
 }

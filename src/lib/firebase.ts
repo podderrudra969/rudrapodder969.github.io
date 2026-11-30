@@ -27,6 +27,13 @@ import {
   type Timestamp,
 } from "firebase/firestore";
 import firebaseConfig from "../../firebase-applet-config.json";
+import type {
+  AssetType,
+  CustomerOrder,
+  EmailDispatchStatus,
+  OrderStatus,
+  StudioAsset,
+} from "../types/studio";
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -509,6 +516,282 @@ export async function deleteCustomerReview(reviewId: string): Promise<void> {
     await deleteDoc(doc(db, "reviews", safeId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+const VALID_DISPATCH_STATUSES = new Set<EmailDispatchStatus>([
+  "smtp_sent",
+  "resend_sent",
+  "webhook_sent",
+  "queued_for_mail_client",
+]);
+
+const VALID_ORDER_STATUSES = new Set<OrderStatus>([
+  "Queued",
+  "In Progress",
+  "Completed",
+]);
+
+function formatCompactBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${val >= 10 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}
+
+function parseAttachmentSummary(
+  summary: string,
+  url: string,
+  idx: number,
+  uploadedBy: string,
+  createdAtIso: string
+): StudioAsset {
+  const parts = summary.split(" · ");
+  const name = (parts[0] || `attachment-${idx + 1}`).trim();
+  const rawType = (parts[1] || "video").trim().toLowerCase();
+  const type: AssetType =
+    rawType === "audio" || rawType === "image" || rawType === "lut"
+      ? rawType
+      : "video";
+  return {
+    id: `fs-att-${idx + 1}-${name.replace(/[^a-zA-Z0-9]/g, "").slice(0, 12) || "file"}`,
+    name,
+    type,
+    mimeType:
+      type === "audio"
+        ? "audio/mpeg"
+        : type === "image"
+          ? "image/jpeg"
+          : "video/mp4",
+    url: url || "",
+    sizeBytes: 0,
+    durationSec: type === "image" ? 6 : 8,
+    resolution: type === "audio" ? "48kHz / 24-bit" : "1920x1080",
+    fps: 30,
+    codec: type === "audio" ? "PCM / AAC" : type === "image" ? "JPEG / PNG" : "H.264 / MP4",
+    colorSpace: type === "audio" ? "Stereo 2.0" : "Rec.709",
+    uploadedBy,
+    uploadedAt: createdAtIso,
+    isDefault: false,
+  };
+}
+
+function mapSnapshotToOrder(docId: string, data: Record<string, unknown>): CustomerOrder {
+  const createdMs = toTimestampMs(data.createdAt);
+  const createdAtIso = new Date(createdMs).toISOString();
+  const customerName =
+    typeof data.customerName === "string" ? data.customerName : "Client";
+  const rawDispatch = String(data.emailDispatchStatus || "queued_for_mail_client");
+  const emailDispatchStatus: EmailDispatchStatus = VALID_DISPATCH_STATUSES.has(
+    rawDispatch as EmailDispatchStatus
+  )
+    ? (rawDispatch as EmailDispatchStatus)
+    : "queued_for_mail_client";
+
+  const rawStatus = String(data.status || "Queued");
+  const status: OrderStatus = VALID_ORDER_STATUSES.has(rawStatus as OrderStatus)
+    ? (rawStatus as OrderStatus)
+    : "Queued";
+
+  const summaries = Array.isArray(data.attachmentSummaries)
+    ? data.attachmentSummaries.filter((item): item is string => typeof item === "string")
+    : [];
+  const urls = Array.isArray(data.attachmentUrls)
+    ? data.attachmentUrls.filter((item): item is string => typeof item === "string")
+    : [];
+
+  const attachments: StudioAsset[] = summaries.map((summary, idx) =>
+    parseAttachmentSummary(summary, urls[idx] || "", idx, customerName, createdAtIso)
+  );
+
+  return {
+    orderId: typeof data.orderId === "string" ? data.orderId : docId,
+    customerName,
+    customerEmail:
+      typeof data.customerEmail === "string" ? data.customerEmail : "",
+    taskTitle:
+      typeof data.taskTitle === "string" ? data.taskTitle : "Editing Task",
+    editType:
+      typeof data.editType === "string" ? data.editType : "Full Video Edit",
+    deliveryFormat:
+      typeof data.deliveryFormat === "string"
+        ? data.deliveryFormat
+        : "4K MP4 (H.264)",
+    instructions:
+      typeof data.instructions === "string" ? data.instructions : "",
+    forwardTarget:
+      typeof data.forwardTarget === "string"
+        ? data.forwardTarget
+        : "podderrudra969@gmail.com",
+    emailDispatchStatus,
+    dispatchNote:
+      typeof data.dispatchNote === "string" ? data.dispatchNote : undefined,
+    status,
+    attachments,
+    createdAt: createdAtIso,
+  };
+}
+
+export async function saveOrderToFirestore(order: CustomerOrder): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return;
+
+  const safeId = order.orderId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 128);
+  if (!safeId) return;
+  const path = `orders/${safeId}`;
+
+  const rawAttachments = Array.isArray(order.attachments)
+    ? order.attachments.slice(0, 12)
+    : [];
+  const attachmentSummaries = rawAttachments.map((att) =>
+    `${att.name} · ${att.type.toUpperCase()} · ${formatCompactBytes(att.sizeBytes)}`.slice(
+      0,
+      240
+    )
+  );
+  const attachmentUrls = rawAttachments.map((att) =>
+    att.url && !att.url.startsWith("blob:") && !att.url.startsWith("data:")
+      ? att.url.slice(0, 500)
+      : ""
+  );
+
+  const emailDispatchStatus: EmailDispatchStatus = VALID_DISPATCH_STATUSES.has(
+    order.emailDispatchStatus
+  )
+    ? order.emailDispatchStatus
+    : "queued_for_mail_client";
+
+  const payload: Record<string, unknown> = {
+    orderId: safeId,
+    ownerUid: currentUser.uid.slice(0, 128),
+    customerName: (order.customerName.trim() || "Client").slice(0, 60),
+    customerEmail: (
+      order.customerEmail.trim() ||
+      currentUser.email ||
+      "client@rudra-edits.local"
+    ).slice(0, 160),
+    taskTitle: (order.taskTitle.trim() || "Editing Task").slice(0, 140),
+    editType: (order.editType.trim() || "Full Video Edit").slice(0, 80),
+    deliveryFormat: (order.deliveryFormat.trim() || "4K MP4 (H.264)").slice(
+      0,
+      80
+    ),
+    instructions: (order.instructions.trim() || "-").slice(0, 4000),
+    forwardTarget: (
+      order.forwardTarget.trim() || "podderrudra969@gmail.com"
+    ).slice(0, 160),
+    emailDispatchStatus,
+    status: "Queued",
+    attachmentSummaries,
+    attachmentUrls,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (order.dispatchNote && order.dispatchNote.trim()) {
+    payload.dispatchNote = order.dispatchNote.trim().slice(0, 500);
+  }
+
+  try {
+    await setDoc(doc(db, "orders", safeId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeToOrdersInFirestore(
+  options: { isAdmin: boolean; ownerUid: string },
+  onData: (orders: CustomerOrder[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!options.ownerUid) {
+    onData([]);
+    return () => {};
+  }
+
+  const path = "orders";
+  const q = options.isAdmin
+    ? query(collection(db, path), limit(100))
+    : query(
+        collection(db, path),
+        where("ownerUid", "==", options.ownerUid),
+        limit(100)
+      );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs.map((snap) =>
+        mapSnapshotToOrder(snap.id, snap.data() as Record<string, unknown>)
+      );
+      list.sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (structuredErr) {
+        if (onError) {
+          onError(
+            structuredErr instanceof Error
+              ? structuredErr
+              : new Error(String(structuredErr))
+          );
+        }
+      }
+    }
+  );
+}
+
+export async function getOrderByIdFromFirestore(
+  orderId: string
+): Promise<CustomerOrder | null> {
+  const safeId = orderId.trim().toUpperCase().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 128);
+  if (!safeId) return null;
+  const path = `orders/${safeId}`;
+  try {
+    const snap = await getDoc(doc(db, "orders", safeId));
+    if (!snap.exists()) return null;
+    return mapSnapshotToOrder(snap.id, snap.data() as Record<string, unknown>);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function updateOrderStatusInFirestore(
+  orderId: string,
+  status: OrderStatus,
+  dispatchPatch?: { emailDispatchStatus?: EmailDispatchStatus; dispatchNote?: string }
+): Promise<void> {
+  const safeId = orderId.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 128);
+  if (!safeId) return;
+  const path = `orders/${safeId}`;
+  const patch: Record<string, unknown> = {
+    status: VALID_ORDER_STATUSES.has(status) ? status : "Queued",
+    updatedAt: serverTimestamp(),
+  };
+  if (
+    dispatchPatch?.emailDispatchStatus &&
+    VALID_DISPATCH_STATUSES.has(dispatchPatch.emailDispatchStatus)
+  ) {
+    patch.emailDispatchStatus = dispatchPatch.emailDispatchStatus;
+  }
+  if (dispatchPatch?.dispatchNote !== undefined) {
+    patch.dispatchNote = dispatchPatch.dispatchNote.trim().slice(0, 500);
+  }
+
+  try {
+    await updateDoc(doc(db, "orders", safeId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
