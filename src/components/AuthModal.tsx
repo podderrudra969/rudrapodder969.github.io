@@ -3,6 +3,7 @@ import {
   AUTHORIZED_APP_URL,
   classifyFirebaseAuthError,
   FIREBASE_PROJECT_ID,
+  isStudioAdminEmail,
   type ClassifiedAuthError,
   type StudioRole,
   type StudioUserProfile,
@@ -10,11 +11,6 @@ import {
 import { copyToClipboard } from "../lib/clipboard";
 import { staticUrl } from "../lib/api";
 import { Check, Copy, ExternalLink, Lock, LogOut, ShieldCheck, X } from "lucide-react";
-
-const ADMIN_EMAILS = new Set([
-  "sungjinhu1977@gmail.com",
-  "podderrudra969@gmail.com",
-]);
 
 interface AuthModalProps {
   open: boolean;
@@ -37,9 +33,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onUpdateProfile,
   onSignOut,
 }) => {
+  const isStudioAdmin = isStudioAdminEmail(userProfile?.email);
   const [displayName, setDisplayName] = useState(userProfile?.displayName ?? "");
   const [studioRole, setStudioRole] = useState<StudioRole>(
-    userProfile?.studioRole ?? "Lead Editor"
+    isStudioAdmin ? (userProfile?.studioRole ?? "Lead Editor") : "Client"
   );
   const [busy, setBusy] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -50,7 +47,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   useEffect(() => {
     if (userProfile) {
       setDisplayName(userProfile.displayName);
-      setStudioRole(userProfile.studioRole);
+      setStudioRole(
+        isStudioAdminEmail(userProfile.email) ? userProfile.studioRole : "Client"
+      );
     }
   }, [userProfile]);
 
@@ -69,9 +68,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   }, [open, onClose]);
 
   if (!open) return null;
-
-  const isStudioAdmin =
-    Boolean(userProfile?.email && ADMIN_EMAILS.has(userProfile.email));
 
   const isServiceGate = Boolean(requiredServiceLabel && !userProfile);
   const currentHost =
@@ -106,7 +102,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setErrorMsg(null);
     setBusy(true);
     try {
-      await onUpdateProfile(displayName, studioRole);
+      await onUpdateProfile(displayName, isStudioAdmin ? studioRole : "Client");
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 2000);
     } catch (err) {
@@ -344,20 +340,26 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-slate-700 dark:text-[#d4d4d8]">
-                Studio Discipline
+                {isStudioAdmin ? "Studio Discipline" : "Account Role"}
               </label>
-              <select
-                value={studioRole}
-                onChange={(e) => setStudioRole(e.target.value as StudioRole)}
-                className="w-full rounded-[12px] border border-slate-900/[0.1] dark:border-white/[0.12] bg-white/75 dark:bg-white/[0.05] [color-scheme:light] dark:[color-scheme:dark] px-3 py-2 text-sm text-slate-900 dark:text-[#f5f5f7] focus:outline-none focus:ring-2 focus:ring-primary/40"
-              >
-                <option value="Lead Editor" className="bg-white text-slate-900 dark:bg-zinc-900 dark:text-zinc-100">Lead Editor</option>
-                <option value="Senior Colorist" className="bg-white text-slate-900 dark:bg-zinc-900 dark:text-zinc-100">Senior Colorist</option>
-                <option value="VFX Supervisor" className="bg-white text-slate-900 dark:bg-zinc-900 dark:text-zinc-100">VFX Supervisor</option>
-                <option value="Director" className="bg-white text-slate-900 dark:bg-zinc-900 dark:text-zinc-100">Director</option>
-                <option value="Sound Designer" className="bg-white text-slate-900 dark:bg-zinc-900 dark:text-zinc-100">Sound Designer</option>
-                <option value="Client" className="bg-white text-slate-900 dark:bg-zinc-900 dark:text-zinc-100">Client</option>
-              </select>
+              {isStudioAdmin ? (
+                <select
+                  value={studioRole}
+                  onChange={(e) => setStudioRole(e.target.value as StudioRole)}
+                  className="w-full rounded-[12px] border border-slate-900/[0.1] dark:border-white/[0.12] bg-white/75 dark:bg-white/[0.05] [color-scheme:light] dark:[color-scheme:dark] px-3 py-2 text-sm text-slate-900 dark:text-[#f5f5f7] focus:outline-none focus:ring-2 focus:ring-primary/40"
+                >
+                  <option value="Lead Editor" className="bg-white text-slate-900 dark:bg-zinc-900 dark:text-zinc-100">Lead Editor</option>
+                  <option value="Senior Colorist" className="bg-white text-slate-900 dark:bg-zinc-900 dark:text-zinc-100">Senior Colorist</option>
+                  <option value="VFX Supervisor" className="bg-white text-slate-900 dark:bg-zinc-900 dark:text-zinc-100">VFX Supervisor</option>
+                  <option value="Director" className="bg-white text-slate-900 dark:bg-zinc-900 dark:text-zinc-100">Director</option>
+                  <option value="Sound Designer" className="bg-white text-slate-900 dark:bg-zinc-900 dark:text-zinc-100">Sound Designer</option>
+                  <option value="Client" className="bg-white text-slate-900 dark:bg-zinc-900 dark:text-zinc-100">Client</option>
+                </select>
+              ) : (
+                <div className="w-full rounded-[12px] border border-slate-900/[0.08] dark:border-white/[0.1] bg-slate-900/[0.04] dark:bg-white/[0.04] px-3 py-2 text-sm font-medium text-slate-800 dark:text-[#f5f5f7]">
+                  Client
+                </div>
+              )}
             </div>
 
             {errorMsg && (

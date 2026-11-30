@@ -188,9 +188,9 @@ function getOrCreateLocalUser(): LocalUser {
   }
   const suffix = Math.floor(100 + Math.random() * 899);
   const user: LocalUser = {
-    id: `editor-${crypto.randomUUID().slice(0, 8)}`,
-    name: `Editor ${suffix}`,
-    role: "Lead Editor",
+    id: `client-${crypto.randomUUID().slice(0, 8)}`,
+    name: `Client ${suffix}`,
+    role: "Client",
     color: COLLABORATOR_COLORS[suffix % COLLABORATOR_COLORS.length],
   };
   try {

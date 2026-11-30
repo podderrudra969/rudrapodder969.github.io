@@ -4,7 +4,7 @@
 1. User public profiles (`/users/{userId}`) never store email PII; emails are isolated in `/users/{userId}/private/info`.
 2. Customer reviews (`/reviews/{reviewId}`) never store email PII; each review stores `id`, `authorUid`, `customerName`, `quote`, `projectType`, `rating`, `isPublished`, `createdAt`, and `updatedAt`.
 3. Every document ID must match `^[a-zA-Z0-9_\-]+$` and stay within 128 chars.
-4. Users can only create and update their own `/users/{uid}` and `/users/{uid}/private/info` records; `uid` and `createdAt` are immutable after creation, and timestamps must equal `request.time`.
+4. Users can only create and update their own `/users/{uid}` and `/users/{uid}/private/info` records; non-admin consumers are strictly restricted to `studioRole == 'Client'`, `uid` and `createdAt` are immutable after creation, and timestamps must equal `request.time`.
 5. Authenticated writes require `request.auth != null` with either `request.auth.token.email_verified == true` or `request.auth.token.firebase.sign_in_provider == 'google.com'`; admin privileges strictly require `request.auth.token.email_verified == true`. Review creation enforces `authorUid == request.auth.uid`, `isPublished == true`, valid bounded fields, and `createdAt == request.time && updatedAt == request.time`.
 6. Public read/list queries on `/reviews` are constrained by `resource.data.isPublished == true` (no blanket reads).
 

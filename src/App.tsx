@@ -19,6 +19,7 @@ import { useStudioSocket } from "./hooks/useStudioSocket";
 import {
   auth,
   consumePendingGoogleRedirect,
+  isStudioAdminEmail,
   loadOrCreateUserProfile,
   signInWithGoogle,
   signOutStudio,
@@ -498,16 +499,19 @@ export default function App() {
     studioRole: StudioRole
   ) => {
     if (!userProfile) return;
+    const effectiveRole: StudioRole = isStudioAdminEmail(userProfile.email)
+      ? studioRole
+      : "Client";
     await updateUserProfileInFirestore(
       userProfile.uid,
       displayName,
-      studioRole,
+      effectiveRole,
       userProfile.photoURL
     );
-    const next = { ...userProfile, displayName, studioRole };
+    const next = { ...userProfile, displayName, studioRole: effectiveRole };
     userProfileRef.current = next;
     setUserProfile(next);
-    updateLocalUserProfile(displayName, studioRole);
+    updateLocalUserProfile(displayName, effectiveRole);
   };
 
   const handleSignOut = async () => {
@@ -647,6 +651,7 @@ export default function App() {
             onDeleteComment={deleteComment}
             onUpdateSettings={updateSettings}
             onOpenVault={() => navigateTo("vault")}
+            isStudioAdmin={isStudioAdminEmail(userProfile?.email)}
           />
         ) : (
           <div className="mx-auto max-w-[1440px] px-6 py-16 text-center text-sm text-muted-foreground">

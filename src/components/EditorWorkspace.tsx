@@ -55,6 +55,7 @@ interface EditorWorkspaceProps {
   onDeleteComment: (commentId: string) => void;
   onUpdateSettings: (patch: Partial<ProjectSettings>) => void;
   onOpenVault: () => void;
+  isStudioAdmin?: boolean;
 }
 
 export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
@@ -76,6 +77,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   onDeleteComment,
   onUpdateSettings,
   onOpenVault,
+  isStudioAdmin = false,
 }) => {
   const [playheadSec, setPlayheadSec] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -809,17 +811,24 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                     placeholder="Display name"
                     className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
                   />
-                  <select
-                    value={profileRole}
-                    onChange={(e) => setProfileRole(e.target.value)}
-                    className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
-                  >
-                    <option value="Lead Editor">Lead Editor</option>
-                    <option value="Senior Colorist">Senior Colorist</option>
-                    <option value="VFX Supervisor">VFX Supervisor</option>
-                    <option value="Director">Director</option>
-                    <option value="Sound Designer">Sound Designer</option>
-                  </select>
+                  {isStudioAdmin ? (
+                    <select
+                      value={profileRole}
+                      onChange={(e) => setProfileRole(e.target.value)}
+                      className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+                    >
+                      <option value="Lead Editor">Lead Editor</option>
+                      <option value="Senior Colorist">Senior Colorist</option>
+                      <option value="VFX Supervisor">VFX Supervisor</option>
+                      <option value="Director">Director</option>
+                      <option value="Sound Designer">Sound Designer</option>
+                      <option value="Client">Client</option>
+                    </select>
+                  ) : (
+                    <div className="w-full rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs font-medium text-foreground">
+                      Client
+                    </div>
+                  )}
                 </div>
                 <div className="flex justify-end gap-2">
                   <button
@@ -834,7 +843,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                     onClick={() => {
                       onUpdateProfile(
                         profileName.trim() || localUser.name,
-                        profileRole
+                        isStudioAdmin ? profileRole : "Client"
                       );
                       setShowProfileEdit(false);
                     }}

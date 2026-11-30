@@ -132,11 +132,13 @@ service cloud.firestore {
       allow create: if isValidId(userId)
         && isOwner(userId)
         && isValidUserPublic(incoming(), userId)
+        && (isAdmin() || incoming().studioRole == 'Client')
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId)
         && isValidUserPublic(incoming(), userId)
         && (isOwner(userId) || isAdmin())
+        && (isAdmin() || incoming().studioRole == 'Client')
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time

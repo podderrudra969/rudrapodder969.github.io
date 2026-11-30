@@ -204,6 +204,15 @@ export async function signInWithGoogle(): Promise<User | null> {
   }
 }
 
+export const STUDIO_ADMIN_EMAILS = new Set([
+  "sungjinhu1977@gmail.com",
+  "podderrudra969@gmail.com",
+]);
+
+export function isStudioAdminEmail(email?: string | null): boolean {
+  return Boolean(email && STUDIO_ADMIN_EMAILS.has(email.trim().toLowerCase()));
+}
+
 export async function signOutStudio(): Promise<void> {
   await signOut(auth);
 }
@@ -216,6 +225,9 @@ export async function loadOrCreateUserProfile(
   const publicRef = doc(db, "users", user.uid);
   const privateRef = doc(db, "users", user.uid, "private", "info");
 
+  const isAdminUser = isStudioAdminEmail(user.email);
+  const defaultRole: StudioRole = isAdminUser ? "Lead Editor" : "Client";
+
   let existingPublic: Record<string, unknown> | null = null;
   try {
     const snap = await getDoc(publicRef);
@@ -226,13 +238,17 @@ export async function loadOrCreateUserProfile(
     handleFirestoreError(error, OperationType.GET, publicPath);
   }
 
-  const safeName = (user.displayName || user.email?.split("@")[0] || "Studio Member").slice(0, 60);
+  const safeName = (
+    user.displayName ||
+    user.email?.split("@")[0] ||
+    "Client"
+  ).slice(0, 60);
 
   if (!existingPublic) {
     const publicPayload: Record<string, unknown> = {
       uid: user.uid,
       displayName: safeName,
-      studioRole: "Lead Editor",
+      studioRole: defaultRole,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -262,10 +278,25 @@ export async function loadOrCreateUserProfile(
     return {
       uid: user.uid,
       displayName: safeName,
-      studioRole: "Lead Editor",
+      studioRole: defaultRole,
       photoURL: user.photoURL || undefined,
       email: user.email || undefined,
     };
+  }
+
+  const resolvedRole: StudioRole = isAdminUser
+    ? (existingPublic.studioRole as StudioRole) || "Lead Editor"
+    : "Client";
+
+  if (!isAdminUser && existingPublic.studioRole !== "Client") {
+    try {
+      await updateDoc(publicRef, {
+        studioRole: "Client",
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      console.warn("Could not normalize consumer role to Client:", error);
+    }
   }
 
   return {
@@ -274,8 +305,7 @@ export async function loadOrCreateUserProfile(
       typeof existingPublic.displayName === "string"
         ? existingPublic.displayName
         : safeName,
-    studioRole:
-      (existingPublic.studioRole as StudioRole) || "Lead Editor",
+    studioRole: resolvedRole,
     photoURL:
       typeof existingPublic.photoURL === "string"
         ? existingPublic.photoURL
@@ -292,9 +322,12 @@ export async function updateUserProfileInFirestore(
 ): Promise<void> {
   const publicPath = `users/${uid}`;
   const publicRef = doc(db, "users", uid);
+  const enforcedRole: StudioRole = isStudioAdminEmail(auth.currentUser?.email)
+    ? studioRole
+    : "Client";
   const patch: Record<string, unknown> = {
-    displayName: displayName.trim().slice(0, 60) || "Studio Member",
-    studioRole,
+    displayName: displayName.trim().slice(0, 60) || "Client",
+    studioRole: enforcedRole,
     updatedAt: serverTimestamp(),
   };
   if (photoURL) {
