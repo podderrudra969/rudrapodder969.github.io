@@ -194,28 +194,29 @@ function buildMailPayload(order: CustomerOrder) {
     attachments.length > 0
       ? attachments
           .map((a, idx) => {
-            if (a.url.startsWith("blob:") || a.url.startsWith("data:")) {
-              return `${idx + 1}. ${a.name} (${a.type.toUpperCase()}, ${formatBytes(a.sizeBytes)})\n   Note: Local file from browser session — attach directly in email if needed.`;
+            const sizeLabel = a.sizeBytes > 0 ? `, ${formatBytes(a.sizeBytes)}` : "";
+            if (!a.url || a.url.startsWith("blob:") || a.url.startsWith("data:")) {
+              return `${idx + 1}. ${a.name} (${a.type.toUpperCase()}${sizeLabel})\n   File Status: Selected on customer device — attach in Gmail if not already uploaded.`;
             }
             const fullUrl = a.url.startsWith("http") ? a.url : `${origin}${a.url}`;
-            return `${idx + 1}. ${a.name} (${a.type.toUpperCase()}, ${formatBytes(a.sizeBytes)})\n   Asset Link: ${fullUrl}`;
+            return `${idx + 1}. ${a.name} (${a.type.toUpperCase()}${sizeLabel})\n   Uploaded File Link: ${fullUrl}`;
           })
           .join("\n")
       : "No media files attached.";
 
   const subject = `[Order ${order.orderId}] ${order.taskTitle} — ${order.customerName}`;
   const body = [
-    `RUDRA EDITS Customer Editing Task`,
+    `RUDRA EDITS — Customer Editing Order`,
     `Order ID: ${order.orderId}`,
     `Customer Name: ${order.customerName}`,
     `Customer Email: ${order.customerEmail}`,
-    `Category: ${order.editType}`,
+    `Editing Scope: ${order.editType}`,
     `Delivery Format: ${order.deliveryFormat}`,
     ``,
-    `Instructions:`,
+    `Editing Query / Instructions:`,
     order.instructions,
     ``,
-    `Attached Videos / Photos (${attachments.length}):`,
+    `Uploaded Files (${attachments.length}):`,
     mediaLines,
   ].join("\n");
 
@@ -226,7 +227,7 @@ function buildMailPayload(order: CustomerOrder) {
     subject
   )}&body=${encodeURIComponent(body)}`;
 
-  return { gmailUrl, mailtoUrl };
+  return { subject, body, gmailUrl, mailtoUrl };
 }
 
 function createLocalFallbackOrder(params: {
@@ -345,10 +346,26 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
   });
   const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
   const [resendingOrderId, setResendingOrderId] = useState<string | null>(null);
+  const [recentLocalFiles, setRecentLocalFiles] = useState<Record<string, File[]>>({});
+  const [gmailRedirectBanner, setGmailRedirectBanner] = useState<{
+    orderId: string;
+    phase: "redirecting" | "opened";
+  } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const receiptSectionRef = useRef<HTMLDivElement>(null);
+  const hiddenMailtoLinkRef = useRef<HTMLAnchorElement>(null);
+  const redirectTimerRef = useRef<number | null>(null);
   const prevDefaultNameRef = useRef(defaultName);
   const prevDefaultEmailRef = useRef(defaultEmail);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (defaultName && (!customerName || prevDefaultNameRef.current !== defaultName)) {
@@ -606,11 +623,31 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       return;
     }
 
+    const submittedFiles = [...queuedFiles];
+
+    const triggerGmailAppRedirect = (order: CustomerOrder) => {
+      const { mailtoUrl } = buildMailPayload(order);
+      const link = hiddenMailtoLinkRef.current;
+      if (link) {
+        link.setAttribute("href", mailtoUrl);
+        link.click();
+      } else if (typeof window !== "undefined") {
+        window.location.assign(mailtoUrl);
+      }
+      setGmailRedirectBanner({ orderId: order.orderId, phase: "opened" });
+    };
+
     const finalizeCreatedOrder = async (created: CustomerOrder) => {
       try {
         await saveOrderToFirestore(created);
       } catch (fsErr) {
         console.warn("Could not sync order to Firestore:", fsErr);
+      }
+      if (submittedFiles.length > 0) {
+        setRecentLocalFiles((prev) => ({
+          ...prev,
+          [created.orderId]: submittedFiles,
+        }));
       }
       setOrders((prev) => {
         const next = mergeOrderLists([created], prev);
@@ -626,6 +663,23 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       setQueuedFiles([]);
       setSearchQuery("");
       setLookupError(null);
+
+      setGmailRedirectBanner({ orderId: created.orderId, phase: "redirecting" });
+      if (typeof window !== "undefined") {
+        window.requestAnimationFrame(() => {
+          receiptSectionRef.current?.scrollIntoView({
+            behavior: "smooth",
+            block: "nearest",
+          });
+        });
+        if (redirectTimerRef.current !== null) {
+          window.clearTimeout(redirectTimerRef.current);
+        }
+        redirectTimerRef.current = window.setTimeout(() => {
+          redirectTimerRef.current = null;
+          triggerGmailAppRedirect(created);
+        }, 850);
+      }
     };
 
     const completeWithOfflineOrder = () => {
@@ -636,7 +690,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         editType,
         deliveryFormat,
         instructions: trimmedInstructions,
-        files: queuedFiles,
+        files: submittedFiles,
       });
       void finalizeCreatedOrder(localOrder);
     };
@@ -1141,7 +1195,14 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
           </LiquidGlassSurface>
 
           {/* Right: Order Confirmation Receipt + Tracked Queue */}
-          <div className="lg:col-span-6 space-y-6">
+          <div ref={receiptSectionRef} className="lg:col-span-6 space-y-6">
+            <a
+              ref={hiddenMailtoLinkRef}
+              href="mailto:"
+              className="hidden"
+              aria-hidden="true"
+              tabIndex={-1}
+            />
             {latestOrder && (
               <LiquidGlassSurface
                 radiusClass="rounded-[24px]"
@@ -1180,6 +1241,21 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                     {formatDispatchLabel(latestOrder.emailDispatchStatus)}
                   </span>
                 </div>
+
+                {gmailRedirectBanner &&
+                  gmailRedirectBanner.orderId === latestOrder.orderId && (
+                    <div
+                      role="status"
+                      className="rounded-xl bg-primary/10 dark:bg-primary/15 px-3.5 py-2.5 text-xs font-medium text-primary flex items-center gap-2"
+                    >
+                      <Mail className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {gmailRedirectBanner.phase === "redirecting"
+                          ? `Order ${latestOrder.orderId} ready — opening Gmail app with your editing query, files & Order ID...`
+                          : `Gmail app opened for Order ${latestOrder.orderId}. If prompted or attaching extra files, tap Send below to confirm.`}
+                      </span>
+                    </div>
+                  )}
 
                 <p className="text-xs sm:text-sm text-slate-600 dark:text-[#a1a1aa] leading-relaxed">
                   Your task <strong className="text-slate-900 dark:text-[#f5f5f7]">{latestOrder.taskTitle}</strong> ({latestOrder.editType} · {latestOrder.deliveryFormat}) is saved under Order ID{" "}
@@ -1236,37 +1312,75 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                 )}
 
                 {(() => {
-                  const { gmailUrl, mailtoUrl } = buildMailPayload(latestOrder);
+                  const { subject, body, gmailUrl, mailtoUrl } = buildMailPayload(latestOrder);
                   const isResending = resendingOrderId === latestOrder.orderId;
                   const playableAttachments = latestOrder.attachments.filter((a) =>
                     Boolean(a.url)
                   );
+                  const localFiles = recentLocalFiles[latestOrder.orderId] || [];
+                  const canShareFilesToGmail =
+                    localFiles.length > 0 &&
+                    typeof navigator !== "undefined" &&
+                    typeof navigator.share === "function" &&
+                    typeof navigator.canShare === "function" &&
+                    navigator.canShare({ files: localFiles });
+
+                  const handleShareFilesToGmail = async () => {
+                    try {
+                      await navigator.share({
+                        files: localFiles,
+                        title: subject,
+                        text: body,
+                      });
+                    } catch (err) {
+                      if (err instanceof Error && err.name === "AbortError") {
+                        return;
+                      }
+                      hiddenMailtoLinkRef.current?.setAttribute("href", mailtoUrl);
+                      hiddenMailtoLinkRef.current?.click();
+                    }
+                  };
+
                   return (
                     <div className="flex flex-wrap gap-2.5">
-                      <button
-                        type="button"
-                        disabled={isResending}
-                        onClick={() => handleResendServerEmail(latestOrder.orderId)}
-                        className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-primary-foreground shadow-[0_4px_14px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors cursor-pointer disabled:opacity-60"
+                      {canShareFilesToGmail && (
+                        <button
+                          type="button"
+                          onClick={handleShareFilesToGmail}
+                          className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-primary-foreground shadow-[0_4px_14px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors cursor-pointer"
+                        >
+                          <Mail className="h-3.5 w-3.5" />
+                          <span>Send Files + Brief to Gmail App</span>
+                        </button>
+                      )}
+                      <a
+                        href={mailtoUrl}
+                        className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold transition-colors ${
+                          canShareFilesToGmail
+                            ? "bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)]"
+                            : "bg-primary text-primary-foreground shadow-[0_4px_14px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90"
+                        }`}
                       >
-                        <RefreshCw className={`h-3.5 w-3.5 ${isResending ? "animate-spin" : ""}`} />
-                        <span>{isResending ? "Dispatching..." : "Resend via Server"}</span>
-                      </button>
+                        <Mail className="h-3.5 w-3.5" />
+                        <span>Open Gmail App</span>
+                      </a>
                       <a
                         href={gmailUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors"
                       >
-                        <Mail className="h-3.5 w-3.5" />
-                        <span>Forward via Gmail</span>
+                        <span>Gmail Web</span>
                       </a>
-                      <a
-                        href={mailtoUrl}
-                        className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors"
+                      <button
+                        type="button"
+                        disabled={isResending}
+                        onClick={() => handleResendServerEmail(latestOrder.orderId)}
+                        className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors cursor-pointer disabled:opacity-60"
                       >
-                        <span>Open Mail App</span>
-                      </a>
+                        <RefreshCw className={`h-3.5 w-3.5 ${isResending ? "animate-spin" : ""}`} />
+                        <span>{isResending ? "Dispatching..." : "Resend via Server"}</span>
+                      </button>
                       {playableAttachments.length > 0 && (
                         <button
                           type="button"
