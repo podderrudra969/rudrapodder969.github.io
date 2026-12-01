@@ -20,6 +20,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   setDoc,
   updateDoc,
   where,
@@ -27,6 +28,7 @@ import {
   type Timestamp,
 } from "firebase/firestore";
 import firebaseConfig from "../../firebase-applet-config.json";
+import { getApiBaseOrigin } from "./api";
 import type {
   AssetType,
   CustomerOrder,
@@ -544,6 +546,24 @@ function formatCompactBytes(bytes: number): string {
   return `${val >= 10 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
 }
 
+function parseCompactBytesLabel(label: string | undefined): number {
+  if (!label) return 0;
+  const match = label.trim().match(/^([\d.]+)\s*(B|KB|MB|GB)$/i);
+  if (!match) return 0;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  const unit = match[2].toUpperCase();
+  const mult =
+    unit === "GB"
+      ? 1024 * 1024 * 1024
+      : unit === "MB"
+        ? 1024 * 1024
+        : unit === "KB"
+          ? 1024
+          : 1;
+  return Math.round(value * mult);
+}
+
 function parseAttachmentSummary(
   summary: string,
   url: string,
@@ -554,6 +574,7 @@ function parseAttachmentSummary(
   const parts = summary.split(" · ");
   const name = (parts[0] || `attachment-${idx + 1}`).trim();
   const rawType = (parts[1] || "video").trim().toLowerCase();
+  const sizeBytes = parseCompactBytesLabel(parts[2]);
   const type: AssetType =
     rawType === "audio" || rawType === "image" || rawType === "lut"
       ? rawType
@@ -569,7 +590,7 @@ function parseAttachmentSummary(
           ? "image/jpeg"
           : "video/mp4",
     url: url || "",
-    sizeBytes: 0,
+    sizeBytes,
     durationSec: type === "image" ? 6 : 8,
     resolution: type === "audio" ? "48kHz / 24-bit" : "1920x1080",
     fps: 30,
@@ -654,11 +675,25 @@ export async function saveOrderToFirestore(order: CustomerOrder): Promise<void> 
       240
     )
   );
-  const attachmentUrls = rawAttachments.map((att) =>
-    att.url && !att.url.startsWith("blob:") && !att.url.startsWith("data:")
-      ? att.url.slice(0, 500)
-      : ""
-  );
+  const attachmentUrls = rawAttachments.map((att) => {
+    if (!att.url || att.url.startsWith("blob:") || att.url.startsWith("data:")) {
+      return "";
+    }
+    if (att.url.startsWith("/")) {
+      const configuredBase = getApiBaseOrigin();
+      const browserOrigin =
+        typeof window !== "undefined" &&
+        !window.location.hostname.includes("localhost") &&
+        !window.location.hostname.includes("127.0.0.1")
+          ? window.location.origin
+          : "";
+      const base = configuredBase || browserOrigin;
+      if (base) {
+        return `${base}${att.url}`.slice(0, 500);
+      }
+    }
+    return att.url.slice(0, 500);
+  });
 
   const emailDispatchStatus: EmailDispatchStatus = VALID_DISPATCH_STATUSES.has(
     order.emailDispatchStatus
@@ -794,4 +829,150 @@ export async function updateOrderStatusInFirestore(
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+export async function deleteOrderFromFirestore(orderId: string): Promise<void> {
+  const safeId = orderId.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 128);
+  if (!safeId) return;
+  const path = `orders/${safeId}`;
+  try {
+    await deleteDoc(doc(db, "orders", safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export interface StudioOrderStats {
+  totalOrders: number;
+  completedOrders: number;
+}
+
+export function subscribeToOrderStatsInFirestore(
+  userUid: string,
+  onData: (stats: StudioOrderStats) => void
+): () => void {
+  if (!userUid) return () => {};
+  const path = "stats/orders";
+  const statsRef = doc(db, "stats", "orders");
+  return onSnapshot(
+    statsRef,
+    (snap) => {
+      if (!snap.exists()) {
+        onData({ totalOrders: 0, completedOrders: 0 });
+        return;
+      }
+      const data = snap.data();
+      onData({
+        totalOrders:
+          typeof data.totalOrders === "number" && Number.isFinite(data.totalOrders)
+            ? Math.max(0, Math.floor(data.totalOrders))
+            : 0,
+        completedOrders:
+          typeof data.completedOrders === "number" &&
+          Number.isFinite(data.completedOrders)
+            ? Math.max(0, Math.floor(data.completedOrders))
+            : 0,
+      });
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (err) {
+        console.warn("Firestore order stats subscription notice:", err);
+      }
+    }
+  );
+}
+
+export async function recordNewOrderInFirestoreStats(
+  minFloor = 1
+): Promise<StudioOrderStats | null> {
+  if (!auth.currentUser) return null;
+  const path = "stats/orders";
+  const statsRef = doc(db, "stats", "orders");
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(statsRef);
+      if (!snap.exists()) {
+        const initial: StudioOrderStats = {
+          totalOrders: Math.min(100, Math.max(1, Math.floor(minFloor))),
+          completedOrders: 0,
+        };
+        tx.set(statsRef, {
+          ...initial,
+          updatedAt: serverTimestamp(),
+        });
+        return initial;
+      }
+      const data = snap.data();
+      const prevTotal =
+        typeof data.totalOrders === "number" && Number.isFinite(data.totalOrders)
+          ? Math.max(0, Math.floor(data.totalOrders))
+          : 0;
+      const prevCompleted =
+        typeof data.completedOrders === "number" &&
+        Number.isFinite(data.completedOrders)
+          ? Math.max(0, Math.floor(data.completedOrders))
+          : 0;
+      const next: StudioOrderStats = {
+        totalOrders: prevTotal + 1,
+        completedOrders: prevCompleted,
+      };
+      tx.update(statsRef, {
+        totalOrders: next.totalOrders,
+        completedOrders: next.completedOrders,
+        updatedAt: serverTimestamp(),
+      });
+      return next;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function recordCompletedOrderInFirestoreStats(
+  minTotalFloor = 1
+): Promise<StudioOrderStats | null> {
+  if (!auth.currentUser) return null;
+  const path = "stats/orders";
+  const statsRef = doc(db, "stats", "orders");
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(statsRef);
+      if (!snap.exists()) {
+        const initial: StudioOrderStats = {
+          totalOrders: Math.min(100, Math.max(1, Math.floor(minTotalFloor))),
+          completedOrders: 1,
+        };
+        tx.set(statsRef, {
+          ...initial,
+          updatedAt: serverTimestamp(),
+        });
+        return initial;
+      }
+      const data = snap.data();
+      const prevTotal =
+        typeof data.totalOrders === "number" && Number.isFinite(data.totalOrders)
+          ? Math.max(0, Math.floor(data.totalOrders))
+          : 0;
+      const prevCompleted =
+        typeof data.completedOrders === "number" &&
+        Number.isFinite(data.completedOrders)
+          ? Math.max(0, Math.floor(data.completedOrders))
+          : 0;
+      const next: StudioOrderStats = {
+        totalOrders: Math.max(prevTotal, prevCompleted + 1),
+        completedOrders: prevCompleted + 1,
+      };
+      tx.update(statsRef, {
+        totalOrders: next.totalOrders,
+        completedOrders: next.completedOrders,
+        updatedAt: serverTimestamp(),
+      });
+      return next;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 

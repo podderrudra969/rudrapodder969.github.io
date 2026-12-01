@@ -8,16 +8,23 @@ import type {
 import { apiUrl, getApiBaseOrigin, mediaUrl, staticUrl } from "../lib/api";
 import { copyToClipboard } from "../lib/clipboard";
 import {
+  deleteOrderFromFirestore,
   getOrderByIdFromFirestore,
+  recordCompletedOrderInFirestoreStats,
+  recordNewOrderInFirestoreStats,
   saveOrderToFirestore,
   subscribeToOrdersInFirestore,
+  subscribeToOrderStatsInFirestore,
   updateOrderStatusInFirestore,
+  type StudioOrderStats,
 } from "../lib/firebase";
+import { downloadStudioMedia } from "../lib/download";
 import { formatBytes } from "../lib/timecode";
 import { LiquidGlassSurface } from "@/components/ui/liquid-glass-surface";
 import {
   Check,
   Copy,
+  Download,
   Film,
   Image as ImageIcon,
   Mail,
@@ -35,6 +42,7 @@ const MAX_FILES_PER_ORDER = 12;
 const MAX_FILE_BYTES = 512 * 1024 * 1024;
 const LOCAL_ORDERS_KEY = "rudra_recent_orders_v1";
 const LOCAL_LATEST_ORDER_ID_KEY = "rudra_latest_order_id_v1";
+const LOCAL_ORDER_STATS_KEY = "rudra_order_stats_v1";
 
 const ALLOWED_MEDIA_EXTENSIONS = new Set([
   ".mp4",
@@ -108,6 +116,40 @@ function readCachedOrders(): CustomerOrder[] {
   }
 }
 
+function readCachedOrderStats(minOrders = 0): StudioOrderStats {
+  const fallback: StudioOrderStats = { totalOrders: minOrders, completedOrders: 0 };
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = window.localStorage.getItem(LOCAL_ORDER_STATS_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<StudioOrderStats>;
+    return {
+      totalOrders: Math.max(
+        minOrders,
+        typeof parsed.totalOrders === "number" && Number.isFinite(parsed.totalOrders)
+          ? Math.max(0, Math.floor(parsed.totalOrders))
+          : 0
+      ),
+      completedOrders:
+        typeof parsed.completedOrders === "number" &&
+        Number.isFinite(parsed.completedOrders)
+          ? Math.max(0, Math.floor(parsed.completedOrders))
+          : 0,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function persistCachedOrderStats(stats: StudioOrderStats) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(LOCAL_ORDER_STATS_KEY, JSON.stringify(stats));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function persistCachedOrders(nextOrders: CustomerOrder[], latestId?: string | null) {
   if (typeof window === "undefined") return;
   try {
@@ -178,6 +220,60 @@ function formatDispatchLabel(status: EmailDispatchStatus): string {
   }
 }
 
+function getOrderStatusStyle(status: OrderStatus) {
+  switch (status) {
+    case "Completed":
+      return {
+        pill: "bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 ring-1 ring-emerald-500/35",
+        dot: "bg-emerald-500",
+        select:
+          "bg-emerald-500/15 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200 ring-1 ring-emerald-500/40",
+      };
+    case "In Progress":
+      return {
+        pill: "bg-orange-500/15 text-orange-700 dark:bg-orange-500/20 dark:text-orange-300 ring-1 ring-orange-500/35",
+        dot: "bg-orange-500",
+        select:
+          "bg-orange-500/15 text-orange-800 dark:bg-orange-500/20 dark:text-orange-200 ring-1 ring-orange-500/40",
+      };
+    case "Queued":
+    default:
+      return {
+        pill: "bg-red-500/15 text-red-700 dark:bg-red-500/20 dark:text-red-300 ring-1 ring-red-500/35",
+        dot: "bg-red-500",
+        select:
+          "bg-red-500/15 text-red-800 dark:bg-red-500/20 dark:text-red-200 ring-1 ring-red-500/40",
+      };
+  }
+}
+
+function OrderStatusBadge({
+  status,
+  compact = false,
+}: {
+  status: OrderStatus;
+  compact?: boolean;
+}) {
+  const styles = getOrderStatusStyle(status);
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-lg font-medium whitespace-nowrap ${
+        compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-xs"
+      } ${styles.pill}`}
+    >
+      {status === "Completed" ? (
+        <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+      ) : (
+        <span
+          aria-hidden="true"
+          className={`h-2 w-2 rounded-full shrink-0 ${styles.dot}`}
+        />
+      )}
+      <span>{status}</span>
+    </span>
+  );
+}
+
 interface CustomerOrderViewProps {
   defaultName?: string;
   defaultEmail?: string;
@@ -185,6 +281,15 @@ interface CustomerOrderViewProps {
   isStudioAdmin?: boolean;
   onOrderAssetsCreated: (assets: StudioAsset[]) => void;
   onOpenAssetsInTimeline: (assets: StudioAsset[]) => void;
+}
+
+function generateClientOrderId(): string {
+  const now = new Date();
+  const yy = String(now.getUTCFullYear()).slice(-2);
+  const mm = String(now.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(now.getUTCDate()).padStart(2, "0");
+  const suffix = crypto.randomUUID().replace(/-/g, "").slice(0, 4).toUpperCase();
+  return `RDR-${yy}${mm}${dd}-${suffix}`;
 }
 
 function buildMailPayload(order: CustomerOrder) {
@@ -196,10 +301,14 @@ function buildMailPayload(order: CustomerOrder) {
           .map((a, idx) => {
             const sizeLabel = a.sizeBytes > 0 ? `, ${formatBytes(a.sizeBytes)}` : "";
             if (!a.url || a.url.startsWith("blob:") || a.url.startsWith("data:")) {
-              return `${idx + 1}. ${a.name} (${a.type.toUpperCase()}${sizeLabel})\n   File Status: Selected on customer device — attach in Gmail if not already uploaded.`;
+              return `${idx + 1}. ${a.name} (${a.type.toUpperCase()}${sizeLabel})\n   Video/Media File: Attached via Mail/Share sheet (or attach from device before tapping Send).`;
             }
             const fullUrl = a.url.startsWith("http") ? a.url : `${origin}${a.url}`;
-            return `${idx + 1}. ${a.name} (${a.type.toUpperCase()}${sizeLabel})\n   Uploaded File Link: ${fullUrl}`;
+            const downloadJoin = fullUrl.includes("?") ? "&" : "?";
+            const downloadLink = `${fullUrl}${downloadJoin}download=1&filename=${encodeURIComponent(
+              a.name
+            )}`;
+            return `${idx + 1}. ${a.name} (${a.type.toUpperCase()}${sizeLabel})\n   Stream Video/File: ${fullUrl}\n   Direct Download: ${downloadLink}`;
           })
           .join("\n")
       : "No media files attached.";
@@ -208,15 +317,16 @@ function buildMailPayload(order: CustomerOrder) {
   const body = [
     `RUDRA EDITS — Customer Editing Order`,
     `Order ID: ${order.orderId}`,
+    `Task Title: ${order.taskTitle}`,
     `Customer Name: ${order.customerName}`,
     `Customer Email: ${order.customerEmail}`,
     `Editing Scope: ${order.editType}`,
     `Delivery Format: ${order.deliveryFormat}`,
     ``,
-    `Editing Query / Instructions:`,
+    `Full Editing Query / Instructions:`,
     order.instructions,
     ``,
-    `Uploaded Files (${attachments.length}):`,
+    `Video / Media Files (${attachments.length}):`,
     mediaLines,
   ].join("\n");
 
@@ -231,6 +341,7 @@ function buildMailPayload(order: CustomerOrder) {
 }
 
 function createLocalFallbackOrder(params: {
+  orderId?: string;
   customerName: string;
   customerEmail: string;
   taskTitle: string;
@@ -240,11 +351,7 @@ function createLocalFallbackOrder(params: {
   files: File[];
 }): CustomerOrder {
   const now = new Date();
-  const yy = String(now.getUTCFullYear()).slice(-2);
-  const mm = String(now.getUTCMonth() + 1).padStart(2, "0");
-  const dd = String(now.getUTCDate()).padStart(2, "0");
-  const suffix = crypto.randomUUID().replace(/-/g, "").slice(0, 4).toUpperCase();
-  const orderId = `RDR-${yy}${mm}${dd}-${suffix}`;
+  const orderId = params.orderId || generateClientOrderId();
 
   const attachments: StudioAsset[] = params.files.map((file) => {
     const assetType: StudioAsset["type"] = isVideoFile(file)
@@ -308,6 +415,9 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
   onOpenAssetsInTimeline,
 }) => {
   const [orders, setOrders] = useState<CustomerOrder[]>(() => readCachedOrders());
+  const [orderStats, setOrderStats] = useState<StudioOrderStats>(() =>
+    readCachedOrderStats(readCachedOrders().length)
+  );
   const [loadingOrders, setLoadingOrders] = useState(true);
   const [ordersLoadError, setOrdersLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState(() => {
@@ -349,13 +459,18 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
   const [recentLocalFiles, setRecentLocalFiles] = useState<Record<string, File[]>>({});
   const [gmailRedirectBanner, setGmailRedirectBanner] = useState<{
     orderId: string;
-    phase: "redirecting" | "opened";
+    phase: "redirecting" | "opened" | "shared" | "needs_file_tap";
   } | null>(null);
+  const [deletingOrderIds, setDeletingOrderIds] = useState<Record<string, boolean>>({});
+  const [adminStatusFilter, setAdminStatusFilter] = useState<"All" | OrderStatus>("All");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const receiptSectionRef = useRef<HTMLDivElement>(null);
   const hiddenMailtoLinkRef = useRef<HTMLAnchorElement>(null);
   const redirectTimerRef = useRef<number | null>(null);
+  const autoDeleteTimersRef = useRef<Map<string, number>>(new Map());
+  const deletedOrderIdsRef = useRef<Set<string>>(new Set());
+  const prevFirestoreIdsRef = useRef<Set<string>>(new Set());
   const prevDefaultNameRef = useRef(defaultName);
   const prevDefaultEmailRef = useRef(defaultEmail);
 
@@ -364,6 +479,10 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       if (redirectTimerRef.current !== null) {
         window.clearTimeout(redirectTimerRef.current);
       }
+      for (const timer of autoDeleteTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      autoDeleteTimersRef.current.clear();
     };
   }, []);
 
@@ -381,6 +500,116 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     prevDefaultEmailRef.current = defaultEmail;
   }, [defaultEmail, customerEmail]);
 
+  const removeOrderLocally = useCallback((orderId: string) => {
+    const key = orderId.trim().toUpperCase();
+    deletedOrderIdsRef.current.add(key);
+    setOrders((prev) => {
+      const next = prev.filter((o) => o.orderId.toUpperCase() !== key);
+      persistCachedOrders(next);
+      return next;
+    });
+    setLatestOrder((prev) => {
+      if (!prev || prev.orderId.toUpperCase() !== key) return prev;
+      try {
+        window.localStorage.removeItem(LOCAL_LATEST_ORDER_ID_KEY);
+        const url = new URL(window.location.href);
+        if (url.searchParams.get("orderId")?.toUpperCase() === key) {
+          url.searchParams.delete("orderId");
+          window.history.replaceState({}, "", `${url.pathname}${url.search}`);
+        }
+      } catch {
+        // Ignore storage/history limits
+      }
+      return null;
+    });
+    setRecentLocalFiles((prev) => {
+      if (!prev[orderId]) return prev;
+      const copy = { ...prev };
+      delete copy[orderId];
+      return copy;
+    });
+    setDeletingOrderIds((prev) => {
+      if (!prev[key]) return prev;
+      const copy = { ...prev };
+      delete copy[key];
+      return copy;
+    });
+  }, []);
+
+  const performAutoDeleteOrder = useCallback(
+    async (orderId: string) => {
+      const key = orderId.trim().toUpperCase();
+      deletedOrderIdsRef.current.add(key);
+      try {
+        await deleteOrderFromFirestore(orderId);
+      } catch (fsErr) {
+        console.warn("Firestore order auto-delete notice:", fsErr);
+      }
+      try {
+        await fetch(apiUrl(`/api/orders/${encodeURIComponent(orderId)}`), {
+          method: "DELETE",
+        });
+      } catch {
+        // Ignore if upload server is offline
+      }
+      removeOrderLocally(orderId);
+    },
+    [removeOrderLocally]
+  );
+
+  const scheduleAutoDeleteCompletedOrder = useCallback(
+    (orderId: string) => {
+      const key = orderId.trim().toUpperCase();
+      if (deletedOrderIdsRef.current.has(key)) return;
+      if (autoDeleteTimersRef.current.has(key)) return;
+      setDeletingOrderIds((prev) => ({ ...prev, [key]: true }));
+      const timer = window.setTimeout(() => {
+        autoDeleteTimersRef.current.delete(key);
+        void performAutoDeleteOrder(orderId);
+      }, 3000);
+      autoDeleteTimersRef.current.set(key, timer);
+    },
+    [performAutoDeleteOrder]
+  );
+
+  const cancelScheduledAutoDelete = useCallback((orderId: string) => {
+    const key = orderId.trim().toUpperCase();
+    const existing = autoDeleteTimersRef.current.get(key);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+      autoDeleteTimersRef.current.delete(key);
+    }
+    setDeletingOrderIds((prev) => {
+      if (!prev[key]) return prev;
+      const copy = { ...prev };
+      delete copy[key];
+      return copy;
+    });
+  }, []);
+
+  const mergeOrderStats = useCallback((incoming?: Partial<StudioOrderStats> | null) => {
+    if (!incoming) return;
+    setOrderStats((prev) => {
+      const next: StudioOrderStats = {
+        totalOrders: Math.max(
+          prev.totalOrders,
+          typeof incoming.totalOrders === "number" && Number.isFinite(incoming.totalOrders)
+            ? Math.max(0, Math.floor(incoming.totalOrders))
+            : 0
+        ),
+        completedOrders: Math.max(
+          prev.completedOrders,
+          typeof incoming.completedOrders === "number" &&
+            Number.isFinite(incoming.completedOrders)
+            ? Math.max(0, Math.floor(incoming.completedOrders))
+            : 0
+        ),
+      };
+      persistCachedOrderStats(next);
+      return next;
+    });
+  }, []);
+
   const fetchOrdersList = useCallback(async () => {
     setLoadingOrders(true);
     setOrdersLoadError(null);
@@ -389,15 +618,24 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       if (!res.ok) {
         throw new Error(`Server returned status ${res.status}`);
       }
-      const data = (await res.json()) as { orders?: CustomerOrder[] };
+      const data = (await res.json()) as {
+        orders?: CustomerOrder[];
+        orderStats?: StudioOrderStats;
+      };
       const serverOrders = Array.isArray(data.orders)
-        ? data.orders.map(normalizeOrder)
+        ? data.orders
+            .map(normalizeOrder)
+            .filter((o) => !deletedOrderIdsRef.current.has(o.orderId.toUpperCase()))
         : [];
+      if (data.orderStats) {
+        mergeOrderStats(data.orderStats);
+      }
       setOrders((prev) => {
-        const merged = mergeOrderLists(serverOrders, prev);
-        if (merged.length > 0) {
-          persistCachedOrders(merged);
-        }
+        const filteredPrev = prev.filter(
+          (o) => !deletedOrderIdsRef.current.has(o.orderId.toUpperCase())
+        );
+        const merged = mergeOrderLists(serverOrders, filteredPrev);
+        persistCachedOrders(merged);
         return merged;
       });
       setLatestOrder((prev) => {
@@ -410,7 +648,11 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
           prev?.orderId ||
           window.localStorage.getItem(LOCAL_LATEST_ORDER_ID_KEY) ||
           "";
-        if (!storedId) return prev;
+        if (!storedId || deletedOrderIdsRef.current.has(storedId.toUpperCase())) {
+          return prev && deletedOrderIdsRef.current.has(prev.orderId.toUpperCase())
+            ? null
+            : prev;
+        }
         const freshMatch = serverOrders.find(
           (o) => o.orderId.toUpperCase() === storedId.toUpperCase()
         );
@@ -435,17 +677,42 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
   useEffect(() => {
     if (!currentUserUid) return;
+    const unsubscribeStats = subscribeToOrderStatsInFirestore(
+      currentUserUid,
+      (stats) => {
+        mergeOrderStats(stats);
+      }
+    );
+    return () => unsubscribeStats();
+  }, [currentUserUid, mergeOrderStats]);
+
+  useEffect(() => {
+    if (!currentUserUid) return;
     const unsubscribe = subscribeToOrdersInFirestore(
       { isAdmin: isStudioAdmin, ownerUid: currentUserUid },
       (firestoreOrders) => {
-        setOrders((prev) => {
-          const merged = mergeOrderLists(firestoreOrders, prev);
-          if (merged.length > 0) {
-            persistCachedOrders(merged);
+        const currentIds = new Set(
+          firestoreOrders.map((o) => o.orderId.toUpperCase())
+        );
+        for (const prevId of prevFirestoreIdsRef.current) {
+          if (!currentIds.has(prevId)) {
+            deletedOrderIdsRef.current.add(prevId);
           }
+        }
+        prevFirestoreIdsRef.current = currentIds;
+
+        setOrders((prev) => {
+          const filteredPrev = prev.filter(
+            (o) => !deletedOrderIdsRef.current.has(o.orderId.toUpperCase())
+          );
+          const merged = mergeOrderLists(firestoreOrders, filteredPrev);
+          persistCachedOrders(merged);
           return merged;
         });
         setLatestOrder((prev) => {
+          if (prev && deletedOrderIdsRef.current.has(prev.orderId.toUpperCase())) {
+            return null;
+          }
           const urlId = new URLSearchParams(window.location.search)
             .get("orderId")
             ?.trim()
@@ -455,12 +722,21 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
             prev?.orderId ||
             window.localStorage.getItem(LOCAL_LATEST_ORDER_ID_KEY) ||
             "";
-          if (!storedId) return prev;
+          if (!storedId || deletedOrderIdsRef.current.has(storedId.toUpperCase())) {
+            return null;
+          }
           const match = firestoreOrders.find(
             (o) => o.orderId.toUpperCase() === storedId.toUpperCase()
           );
           return match ? mergeSingleOrder(prev ?? match, match) : prev;
         });
+        if (isStudioAdmin) {
+          for (const ord of firestoreOrders) {
+            if (ord.status === "Completed") {
+              scheduleAutoDeleteCompletedOrder(ord.orderId);
+            }
+          }
+        }
         setLoadingOrders(false);
       },
       (err) => {
@@ -468,7 +744,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       }
     );
     return () => unsubscribe();
-  }, [currentUserUid, isStudioAdmin]);
+  }, [currentUserUid, isStudioAdmin, scheduleAutoDeleteCompletedOrder]);
 
   useEffect(() => {
     const nextPreviews: Record<string, string> = {};
@@ -624,9 +900,9 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     }
 
     const submittedFiles = [...queuedFiles];
+    const preGeneratedOrderId = generateClientOrderId();
 
-    const triggerGmailAppRedirect = (order: CustomerOrder) => {
-      const { mailtoUrl } = buildMailPayload(order);
+    const launchMailtoApp = (mailtoUrl: string) => {
       const link = hiddenMailtoLinkRef.current;
       if (link) {
         link.setAttribute("href", mailtoUrl);
@@ -634,14 +910,74 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       } else if (typeof window !== "undefined") {
         window.location.assign(mailtoUrl);
       }
+    };
+
+    const triggerMailAppRedirect = async (order: CustomerOrder) => {
+      const { subject, body, mailtoUrl } = buildMailPayload(order);
+      const canShareWithFiles =
+        submittedFiles.length > 0 &&
+        typeof navigator !== "undefined" &&
+        typeof navigator.share === "function" &&
+        typeof navigator.canShare === "function" &&
+        navigator.canShare({ files: submittedFiles });
+
+      if (canShareWithFiles) {
+        try {
+          await navigator.share({
+            files: submittedFiles,
+            title: subject,
+            text: body,
+          });
+          setGmailRedirectBanner({ orderId: order.orderId, phase: "shared" });
+          return;
+        } catch (shareErr) {
+          if (shareErr instanceof Error && shareErr.name === "AbortError") {
+            setGmailRedirectBanner({
+              orderId: order.orderId,
+              phase: "needs_file_tap",
+            });
+            return;
+          }
+          // Transient user activation may have expired during large upload — fall back to mailto + one-tap file share button
+          launchMailtoApp(mailtoUrl);
+          setGmailRedirectBanner({
+            orderId: order.orderId,
+            phase: "needs_file_tap",
+          });
+          return;
+        }
+      }
+
+      launchMailtoApp(mailtoUrl);
       setGmailRedirectBanner({ orderId: order.orderId, phase: "opened" });
     };
 
-    const finalizeCreatedOrder = async (created: CustomerOrder) => {
+    const finalizeCreatedOrder = async (
+      created: CustomerOrder,
+      serverStats?: StudioOrderStats
+    ) => {
       try {
         await saveOrderToFirestore(created);
       } catch (fsErr) {
         console.warn("Could not sync order to Firestore:", fsErr);
+      }
+      try {
+        const updatedStats = await recordNewOrderInFirestoreStats(
+          Math.max(orderStats.totalOrders + 1, orders.length + 1)
+        );
+        if (updatedStats) {
+          mergeOrderStats(updatedStats);
+        }
+      } catch (statsErr) {
+        console.warn("Could not update Firestore order count:", statsErr);
+      }
+      if (serverStats) {
+        mergeOrderStats(serverStats);
+      } else {
+        mergeOrderStats({
+          totalOrders: Math.max(orderStats.totalOrders, orders.length) + 1,
+          completedOrders: orderStats.completedOrders,
+        });
       }
       if (submittedFiles.length > 0) {
         setRecentLocalFiles((prev) => ({
@@ -677,13 +1013,14 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         }
         redirectTimerRef.current = window.setTimeout(() => {
           redirectTimerRef.current = null;
-          triggerGmailAppRedirect(created);
-        }, 850);
+          void triggerMailAppRedirect(created);
+        }, 120);
       }
     };
 
     const completeWithOfflineOrder = () => {
       const localOrder = createLocalFallbackOrder({
+        orderId: preGeneratedOrderId,
         customerName: trimmedName,
         customerEmail: trimmedEmail,
         taskTitle: trimmedTitle,
@@ -696,6 +1033,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     };
 
     const formData = new FormData();
+    formData.append("orderId", preGeneratedOrderId);
     formData.append("customerName", trimmedName);
     formData.append("customerEmail", trimmedEmail);
     formData.append("taskTitle", trimmedTitle);
@@ -719,10 +1057,15 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
     xhr.onload = () => {
       setSubmitProgress(null);
-      let parsed: { order?: CustomerOrder; error?: string } | null = null;
+      let parsed: {
+        order?: CustomerOrder;
+        orderStats?: StudioOrderStats;
+        error?: string;
+      } | null = null;
       try {
         parsed = JSON.parse(xhr.responseText) as {
           order?: CustomerOrder;
+          orderStats?: StudioOrderStats;
           error?: string;
         };
       } catch {
@@ -730,7 +1073,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       }
 
       if (xhr.status >= 200 && xhr.status < 300 && parsed?.order) {
-        void finalizeCreatedOrder(normalizeOrder(parsed.order));
+        void finalizeCreatedOrder(normalizeOrder(parsed.order), parsed.orderStats);
       } else if (!parsed?.error && (xhr.status === 0 || xhr.status === 404 || xhr.status >= 500 || Boolean(getApiBaseOrigin()))) {
         completeWithOfflineOrder();
       } else {
@@ -764,6 +1107,20 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     if (!isStudioAdmin) return;
     setQueueActionError(null);
     const previousOrder = orders.find((o) => o.orderId === orderId);
+    const transitioningToCompleted =
+      previousOrder?.status !== "Completed" && status === "Completed";
+    if (status === "Completed") {
+      scheduleAutoDeleteCompletedOrder(orderId);
+      if (transitioningToCompleted) {
+        mergeOrderStats({
+          totalOrders: Math.max(orderStats.totalOrders, orders.length),
+          completedOrders: orderStats.completedOrders + 1,
+        });
+      }
+    } else {
+      cancelScheduledAutoDelete(orderId);
+    }
+
     setOrders((prev) => {
       const next = prev.map((o) => (o.orderId === orderId ? { ...o, status } : o));
       persistCachedOrders(next);
@@ -777,6 +1134,12 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     try {
       await updateOrderStatusInFirestore(orderId, status);
       firestoreUpdated = true;
+      if (transitioningToCompleted) {
+        const stats = await recordCompletedOrderInFirestoreStats(
+          Math.max(orderStats.totalOrders, orders.length)
+        );
+        if (stats) mergeOrderStats(stats);
+      }
     } catch (fsErr) {
       console.warn("Could not update Firestore order status:", fsErr);
     }
@@ -795,7 +1158,13 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(data.error || `Failed to update status (${res.status})`);
       }
-      const data = (await res.json()) as { order?: CustomerOrder };
+      const data = (await res.json()) as {
+        order?: CustomerOrder;
+        orderStats?: StudioOrderStats;
+      };
+      if (data.orderStats) {
+        mergeOrderStats(data.orderStats);
+      }
       if (data.order) {
         const updated = normalizeOrder(data.order);
         setOrders((prev) => {
@@ -811,6 +1180,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         return;
       }
       if (previousOrder) {
+        cancelScheduledAutoDelete(orderId);
         setOrders((prev) =>
           prev.map((o) => (o.orderId === orderId ? previousOrder : o))
         );
@@ -822,6 +1192,15 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         err instanceof Error ? err.message : "Could not update order status."
       );
     }
+  };
+
+  const handleDownloadAllOrderFiles = (order: CustomerOrder) => {
+    const downloadable = order.attachments.filter((a) => Boolean(a.url));
+    downloadable.forEach((att, idx) => {
+      window.setTimeout(() => {
+        downloadStudioMedia(att.url, att.name);
+      }, idx * 250);
+    });
   };
 
   const handleResendServerEmail = async (orderId: string) => {
@@ -921,14 +1300,284 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-600 dark:text-[#a1a1aa]">Logged Orders</p>
+                <p className="text-xs text-slate-600 dark:text-[#a1a1aa]">Total Orders</p>
                 <p className="font-mono text-lg font-semibold tabular-nums mt-0.5 text-slate-900 dark:text-[#f5f5f7]">
-                  {orders.length}
+                  {Math.max(orderStats.totalOrders, orders.length)}
+                </p>
+                <p className="font-mono text-[11px] text-slate-500 dark:text-[#8e8e93] tabular-nums">
+                  {orders.length} active · {orderStats.completedOrders} completed
                 </p>
               </div>
             </div>
           </div>
         </LiquidGlassSurface>
+
+        {/* Admin Single-Place Consumer Order Details & Uploaded Media Downloads */}
+        {isStudioAdmin && (
+          <LiquidGlassSurface as="section" innerClassName="p-6 sm:p-8 space-y-6">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-900/[0.08] dark:border-white/[0.08] pb-5">
+              <div>
+                <p className="text-xs font-medium text-primary">
+                  Admin Studio Console · Single Place
+                </p>
+                <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-[#f5f5f7] mt-0.5">
+                  All Consumer Orders &amp; Uploaded Media Downloads
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-[#a1a1aa] mt-1">
+                  Inspect full editing queries, preview and download consumer videos, photos, and audio, or update order status. Completing an order keeps the order count and auto-deletes only the order details after 3 seconds.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {(["All", "Queued", "In Progress", "Completed"] as const).map((tab) => {
+                  const count =
+                    tab === "All"
+                      ? orders.length
+                      : orders.filter((o) => o.status === tab).length;
+                  const active = adminStatusFilter === tab;
+                  return (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setAdminStatusFilter(tab)}
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                        active
+                          ? "bg-slate-900 text-white dark:bg-white dark:text-slate-950"
+                          : "bg-slate-900/[0.05] hover:bg-slate-900/[0.09] dark:bg-white/[0.07] dark:hover:bg-white/[0.12] text-slate-700 dark:text-[#e5e5ea]"
+                      }`}
+                    >
+                      {tab === "Queued" && (
+                        <span className="h-2 w-2 rounded-full bg-red-500" />
+                      )}
+                      {tab === "In Progress" && (
+                        <span className="h-2 w-2 rounded-full bg-orange-500" />
+                      )}
+                      {tab === "Completed" && (
+                        <Check className="h-3.5 w-3.5 text-emerald-500" />
+                      )}
+                      <span>{tab}</span>
+                      <span className="font-mono text-[11px] opacity-75">({count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {(() => {
+              const adminOrders = filteredOrders.filter((o) =>
+                adminStatusFilter === "All" ? true : o.status === adminStatusFilter
+              );
+              if (loadingOrders && adminOrders.length === 0) {
+                return (
+                  <p className="text-sm text-slate-600 dark:text-[#a1a1aa] py-8 text-center">
+                    Loading consumer orders...
+                  </p>
+                );
+              }
+              if (adminOrders.length === 0) {
+                return (
+                  <div className="rounded-2xl border border-dashed border-slate-900/[0.14] dark:border-white/[0.12] bg-slate-900/[0.025] dark:bg-white/[0.02] p-8 text-center">
+                    <p className="text-sm font-medium text-slate-900 dark:text-[#f5f5f7]">
+                      No consumer orders in this view
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-[#a1a1aa] mt-1">
+                      Incoming consumer tasks and their uploaded videos or photos will appear here automatically.
+                    </p>
+                  </div>
+                );
+              }
+
+              return (
+                <div className="grid grid-cols-1 gap-5">
+                  {adminOrders.map((order) => {
+                    const statusStyle = getOrderStatusStyle(order.status);
+                    const downloadableFiles = order.attachments.filter((a) =>
+                      Boolean(a.url)
+                    );
+                    const isAutoDeleting =
+                      Boolean(deletingOrderIds[order.orderId.toUpperCase()]) ||
+                      order.status === "Completed";
+
+                    return (
+                      <article
+                        key={`admin-${order.orderId}`}
+                        className="rounded-2xl bg-slate-900/[0.035] dark:bg-white/[0.045] p-5 space-y-4 shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)]"
+                      >
+                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              <span className="font-mono text-base font-bold tabular-nums text-primary">
+                                {order.orderId}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyOrderId(order.orderId)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-white/75 hover:bg-white dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-[#e5e5ea] cursor-pointer"
+                              >
+                                {copiedOrderId === order.orderId ? (
+                                  <>
+                                    <Check className="h-3 w-3 text-emerald-500" />
+                                    <span>Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-3 w-3" />
+                                    <span>Copy</span>
+                                  </>
+                                )}
+                              </button>
+                              <OrderStatusBadge status={order.status} />
+                              {isAutoDeleting && (
+                                <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
+                                  Auto-deleting completed order...
+                                </span>
+                              )}
+                            </div>
+                            <h3 className="text-base font-semibold text-slate-900 dark:text-[#f5f5f7]">
+                              {order.taskTitle}
+                            </h3>
+                            <p className="text-xs text-slate-600 dark:text-[#a1a1aa]">
+                              <strong className="text-slate-900 dark:text-[#f5f5f7]">
+                                {order.customerName}
+                              </strong>{" "}
+                              · {order.customerEmail} · {order.editType} · {order.deliveryFormat} ·{" "}
+                              {new Date(order.createdAt).toLocaleString()}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {downloadableFiles.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadAllOrderFiles(order)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors cursor-pointer"
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                                <span>Download All ({downloadableFiles.length})</span>
+                              </button>
+                            )}
+                            <select
+                              value={order.status}
+                              onChange={(e) =>
+                                handleStatusChange(
+                                  order.orderId,
+                                  e.target.value as OrderStatus
+                                )
+                              }
+                              aria-label={`Admin status for ${order.orderId}`}
+                              className={`rounded-xl px-3 py-1.5 text-xs font-semibold [color-scheme:light] dark:[color-scheme:dark] focus:outline-none cursor-pointer ${statusStyle.select}`}
+                            >
+                              <option value="Queued" className="bg-white text-red-700 dark:bg-[#121318] dark:text-red-300">
+                                Queued (Red)
+                              </option>
+                              <option value="In Progress" className="bg-white text-orange-700 dark:bg-[#121318] dark:text-orange-300">
+                                Under Process (Orange)
+                              </option>
+                              <option value="Completed" className="bg-white text-emerald-700 dark:bg-[#121318] dark:text-emerald-300">
+                                Completed ✓ (Green · Auto-Delete)
+                              </option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl bg-white/70 dark:bg-black/25 p-3.5 text-xs sm:text-sm text-slate-800 dark:text-[#e5e5ea] whitespace-pre-wrap leading-relaxed">
+                          {order.instructions}
+                        </div>
+
+                        {order.attachments.length > 0 ? (
+                          <div className="space-y-2">
+                            <p className="text-xs font-medium text-slate-700 dark:text-[#d4d4d8]">
+                              Consumer Uploaded Files ({order.attachments.length})
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                              {order.attachments.map((att) => {
+                                const resolvedUrl = att.url ? mediaUrl(att.url) : "";
+                                return (
+                                  <div
+                                    key={`admin-att-${order.orderId}-${att.id}`}
+                                    className="rounded-xl bg-white/85 dark:bg-white/[0.06] p-3 space-y-2.5 shadow-[inset_0_0.5px_0_rgba(255,255,255,0.95)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)]"
+                                  >
+                                    {resolvedUrl ? (
+                                      att.type === "video" ? (
+                                        <video
+                                          controls
+                                          preload="metadata"
+                                          playsInline
+                                          src={resolvedUrl}
+                                          className="w-full h-40 rounded-lg bg-black object-contain"
+                                        />
+                                      ) : att.type === "audio" ? (
+                                        <div className="rounded-lg bg-slate-900/[0.06] dark:bg-black/40 p-3">
+                                          <audio
+                                            controls
+                                            preload="metadata"
+                                            src={resolvedUrl}
+                                            className="w-full"
+                                          />
+                                        </div>
+                                      ) : (
+                                        <img
+                                          src={resolvedUrl}
+                                          alt={att.name}
+                                          className="w-full h-40 rounded-lg object-cover bg-slate-900/10"
+                                        />
+                                      )
+                                    ) : (
+                                      <div className="flex h-24 items-center justify-center rounded-lg border border-dashed border-slate-900/[0.15] dark:border-white/[0.12] px-3 text-center text-[11px] text-slate-600 dark:text-[#a1a1aa]">
+                                        Submitted via customer mail / local device (no direct server file URL)
+                                      </div>
+                                    )}
+
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="min-w-0 flex-1">
+                                        <p className="text-xs font-medium text-slate-900 dark:text-[#f5f5f7] truncate">
+                                          {att.name}
+                                        </p>
+                                        <p className="font-mono text-[10px] text-slate-500 dark:text-[#a1a1aa] uppercase">
+                                          {att.type}
+                                          {att.sizeBytes > 0 ? ` · ${formatBytes(att.sizeBytes)}` : ""}
+                                        </p>
+                                      </div>
+
+                                      {resolvedUrl && (
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => downloadStudioMedia(att.url, att.name)}
+                                            className="inline-flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1.5 text-[11px] font-semibold text-primary-foreground hover:bg-primary/90 transition-colors cursor-pointer"
+                                          >
+                                            <Download className="h-3 w-3" />
+                                            <span>Download</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => onOpenAssetsInTimeline([att])}
+                                            className="inline-flex items-center gap-1 rounded-lg bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-2 py-1.5 text-[11px] font-medium text-slate-900 dark:text-[#f5f5f7] cursor-pointer"
+                                            title="Open in Timeline"
+                                          >
+                                            <Plus className="h-3 w-3" />
+                                          </button>
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-500 dark:text-[#8e8e93]">
+                            No media files attached to this order.
+                          </p>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </LiquidGlassSurface>
+        )}
 
         {/* Main Split: Intake Form + Confirmation / Queue */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -1199,10 +1848,12 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
             <a
               ref={hiddenMailtoLinkRef}
               href="mailto:"
-              className="hidden"
+              className="sr-only"
               aria-hidden="true"
               tabIndex={-1}
-            />
+            >
+              Open Mail App
+            </a>
             {latestOrder && (
               <LiquidGlassSurface
                 radiusClass="rounded-[24px]"
@@ -1251,8 +1902,12 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                       <Mail className="h-3.5 w-3.5 shrink-0" />
                       <span>
                         {gmailRedirectBanner.phase === "redirecting"
-                          ? `Order ${latestOrder.orderId} ready — opening Gmail app with your editing query, files & Order ID...`
-                          : `Gmail app opened for Order ${latestOrder.orderId}. If prompted or attaching extra files, tap Send below to confirm.`}
+                          ? `Order ${latestOrder.orderId} confirmed — redirecting to Mail app with your video file(s), Order ID, and full editing query...`
+                          : gmailRedirectBanner.phase === "shared"
+                            ? `Mail share sheet opened for Order ${latestOrder.orderId} with your video file(s) and full editing query.`
+                            : gmailRedirectBanner.phase === "needs_file_tap"
+                              ? `Mail app prepared for Order ${latestOrder.orderId}. Tap "Send Files + Brief to Mail App" below to attach your raw video file directly inside Gmail/Mail.`
+                              : `Mail app opened for Order ${latestOrder.orderId} with your Order ID, full query, and uploaded file links.`}
                       </span>
                     </div>
                   )}
@@ -1267,9 +1922,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                     <span>
                       <strong className="text-slate-900 dark:text-[#f5f5f7]">{latestOrder.customerName}</strong> ({latestOrder.customerEmail})
                     </span>
-                    <span className="font-mono text-[11px] uppercase tracking-wider text-primary">
-                      {latestOrder.status}
-                    </span>
+                    <OrderStatusBadge status={latestOrder.status} compact />
                   </div>
                   <p className="text-xs sm:text-sm text-slate-800 dark:text-[#e5e5ea] whitespace-pre-wrap leading-relaxed">
                     {latestOrder.instructions}
@@ -1278,15 +1931,29 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                     <div className="flex flex-wrap gap-2 pt-1">
                       {latestOrder.attachments.map((att) =>
                         att.url ? (
-                          <a
+                          <div
                             key={att.id}
-                            href={mediaUrl(att.url)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-white/80 hover:bg-white dark:bg-white/[0.07] dark:hover:bg-white/[0.12] px-2.5 py-1 text-[11px] font-mono text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.95)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)] transition-colors"
+                            className="inline-flex items-center gap-1 rounded-lg bg-white/80 dark:bg-white/[0.07] px-2.5 py-1 text-[11px] font-mono text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.95)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)]"
                           >
-                            <span className="max-w-[160px] truncate">{att.name}</span>
-                          </a>
+                            <a
+                              href={mediaUrl(att.url)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="max-w-[150px] truncate hover:underline"
+                            >
+                              {att.name}
+                            </a>
+                            {isStudioAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => downloadStudioMedia(att.url, att.name)}
+                                className="ml-1 inline-flex items-center text-primary hover:text-primary/80 cursor-pointer"
+                                title={`Download ${att.name}`}
+                              >
+                                <Download className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
                         ) : (
                           <span
                             key={att.id}
@@ -1350,7 +2017,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                           className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-primary-foreground shadow-[0_4px_14px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors cursor-pointer"
                         >
                           <Mail className="h-3.5 w-3.5" />
-                          <span>Send Files + Brief to Gmail App</span>
+                          <span>Send Files + Brief to Mail App</span>
                         </button>
                       )}
                       <a
@@ -1362,7 +2029,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                         }`}
                       >
                         <Mail className="h-3.5 w-3.5" />
-                        <span>Open Gmail App</span>
+                        <span>Open Mail / Gmail App</span>
                       </a>
                       <a
                         href={gmailUrl}
@@ -1518,25 +2185,26 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                           </div>
 
                           {isStudioAdmin ? (
-                            <select
-                              value={order.status}
-                              onChange={(e) =>
-                                handleStatusChange(
-                                  order.orderId,
-                                  e.target.value as OrderStatus
-                                )
-                              }
-                              aria-label={`Order status for ${order.orderId}`}
-                              className="rounded-lg bg-white/80 dark:bg-white/[0.08] px-2.5 py-1 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] [color-scheme:light] dark:[color-scheme:dark] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.95),0_2px_6px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.09)] focus:outline-none"
-                            >
-                              <option value="Queued" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">Queued</option>
-                              <option value="In Progress" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">In Progress</option>
-                              <option value="Completed" className="bg-white text-slate-900 dark:bg-[#121318] dark:text-[#f5f5f7]">Completed</option>
-                            </select>
+                            <div className="flex items-center gap-2">
+                              <OrderStatusBadge status={order.status} compact />
+                              <select
+                                value={order.status}
+                                onChange={(e) =>
+                                  handleStatusChange(
+                                    order.orderId,
+                                    e.target.value as OrderStatus
+                                  )
+                                }
+                                aria-label={`Order status for ${order.orderId}`}
+                                className={`rounded-lg px-2.5 py-1 text-xs font-medium [color-scheme:light] dark:[color-scheme:dark] focus:outline-none cursor-pointer ${getOrderStatusStyle(order.status).select}`}
+                              >
+                                <option value="Queued" className="bg-white text-red-700 dark:bg-[#121318] dark:text-red-300">Queued</option>
+                                <option value="In Progress" className="bg-white text-orange-700 dark:bg-[#121318] dark:text-orange-300">In Progress</option>
+                                <option value="Completed" className="bg-white text-emerald-700 dark:bg-[#121318] dark:text-emerald-300">Completed ✓</option>
+                              </select>
+                            </div>
                           ) : (
-                            <span className="rounded-lg bg-white/75 dark:bg-white/[0.07] px-2.5 py-1 text-xs font-medium text-slate-800 dark:text-[#e5e5ea] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.95)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)]">
-                              {order.status}
-                            </span>
+                            <OrderStatusBadge status={order.status} />
                           )}
                         </div>
 

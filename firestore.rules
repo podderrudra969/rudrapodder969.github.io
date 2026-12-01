@@ -32,10 +32,11 @@ service cloud.firestore {
     function isBootstrappedAdmin() {
       return request.auth != null
         && request.auth.token.email_verified == true
-        && (
-          request.auth.token.email == 'sungjinhu1977@gmail.com' ||
-          request.auth.token.email == 'podderrudra969@gmail.com'
-        );
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          'sungjinhu1977@gmail.com',
+          'podderrudra969@gmail.com'
+        ];
     }
 
     function isAdmin() {
@@ -210,6 +211,18 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidOrderStats(data) {
+      return data.keys().hasAll(['totalOrders', 'completedOrders', 'updatedAt'])
+        && data.keys().hasOnly(['totalOrders', 'completedOrders', 'updatedAt'])
+        && data.totalOrders is int
+        && data.totalOrders >= 0
+        && data.totalOrders <= 10000000
+        && data.completedOrders is int
+        && data.completedOrders >= 0
+        && data.completedOrders <= 10000000
+        && data.updatedAt is timestamp;
+    }
+
     // Connection probe document
     match /test/{docId} {
       allow get: if docId == 'connection';
@@ -293,7 +306,7 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow get: if isValidId(orderId)
         && (isAdmin() || (resource != null && isOwner(existing().ownerUid)));
-      allow list: if (isBootstrappedAdmin() && resource.data.ownerUid is string)
+      allow list: if isBootstrappedAdmin()
         || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
       allow create: if isValidId(orderId)
         && isSignedIn()
@@ -313,6 +326,33 @@ service cloud.firestore {
         && isAdmin()
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'emailDispatchStatus', 'dispatchNote', 'updatedAt']);
       allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // Persistent Order Counters (no PII; retained after order details are auto-deleted)
+    match /stats/{statId} {
+      allow get: if isValidId(statId) && statId == 'orders' && isSignedIn();
+      allow create: if isValidId(statId)
+        && statId == 'orders'
+        && isSignedIn()
+        && isValidOrderStats(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().totalOrders <= 100
+        && (isAdmin() || incoming().completedOrders == 0);
+      allow update: if isValidId(statId)
+        && statId == 'orders'
+        && isSignedIn()
+        && isValidOrderStats(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['totalOrders', 'completedOrders', 'updatedAt'])
+        && incoming().totalOrders >= existing().totalOrders
+        && incoming().totalOrders <= existing().totalOrders + 1
+        && incoming().completedOrders >= existing().completedOrders
+        && incoming().completedOrders <= existing().completedOrders + 1
+        && (
+          isAdmin()
+          || incoming().completedOrders == existing().completedOrders
+        );
+      allow delete: if false;
     }
   }
 }

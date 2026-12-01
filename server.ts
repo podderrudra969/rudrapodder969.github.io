@@ -29,10 +29,16 @@ const STATE_FILE = path.join(DATA_DIR, "studio-state.json");
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
+interface PersistedOrderStats {
+  totalOrders: number;
+  completedOrders: number;
+}
+
 interface PersistedDatabase {
   assets: StudioAsset[];
   rooms: Record<string, Omit<ProjectRoomState, "assets" | "collaborators">>;
   orders: CustomerOrder[];
+  orderStats: PersistedOrderStats;
   customLinks: CustomLink[];
   customDomains: CustomDomain[];
 }
@@ -257,9 +263,25 @@ function loadDatabase(): PersistedDatabase {
       const raw = fs.readFileSync(STATE_FILE, "utf8");
       const parsed = JSON.parse(raw) as PersistedDatabase;
       if (parsed && Array.isArray(parsed.assets) && parsed.rooms) {
+        const parsedOrders = Array.isArray(parsed.orders) ? parsed.orders : [];
+        const rawStats = parsed.orderStats;
+        const totalOrders = Math.max(
+          parsedOrders.length,
+          typeof rawStats?.totalOrders === "number" && Number.isFinite(rawStats.totalOrders)
+            ? Math.max(0, Math.floor(rawStats.totalOrders))
+            : 0
+        );
+        const completedOrders = Math.max(
+          parsedOrders.filter((o) => o.status === "Completed").length,
+          typeof rawStats?.completedOrders === "number" &&
+            Number.isFinite(rawStats.completedOrders)
+            ? Math.max(0, Math.floor(rawStats.completedOrders))
+            : 0
+        );
         return {
           ...parsed,
-          orders: Array.isArray(parsed.orders) ? parsed.orders : [],
+          orders: parsedOrders,
+          orderStats: { totalOrders, completedOrders },
           customLinks:
             Array.isArray(parsed.customLinks) && parsed.customLinks.length > 0
               ? parsed.customLinks
@@ -280,6 +302,7 @@ function loadDatabase(): PersistedDatabase {
       "obsidian-cut": createDefaultRoom("obsidian-cut"),
     },
     orders: [],
+    orderStats: { totalOrders: 0, completedOrders: 0 },
     customLinks: [...DEFAULT_CUSTOM_LINKS],
     customDomains: [...DEFAULT_CUSTOM_DOMAINS],
   };
@@ -416,7 +439,8 @@ async function startServer() {
           db.customDomains.some((d) => d.domain === host) ||
           host.endsWith(".github.io") ||
           host.endsWith(".vercel.app") ||
-          host.endsWith(".tmp.now");
+          host.endsWith(".tmp.now") ||
+          host.endsWith(".run.app");
         const appUrlHost =
           process.env.APP_URL && process.env.APP_URL !== "MY_APP_URL"
             ? new URL(process.env.APP_URL).hostname.toLowerCase()
@@ -639,9 +663,13 @@ async function startServer() {
     return db.orders.find((o) => o.orderId.trim().toUpperCase() === normalized);
   }
 
-  // List customer orders
+  // List customer orders + persistent order counts
   app.get("/api/orders", (_req, res) => {
-    res.json({ orders: db.orders });
+    const orderStats = {
+      totalOrders: Math.max(db.orderStats?.totalOrders ?? 0, db.orders.length),
+      completedOrders: db.orderStats?.completedOrders ?? 0,
+    };
+    res.json({ orders: db.orders, orderStats });
   });
 
   // Lookup a single order by Order ID (case-insensitive)
@@ -690,7 +718,16 @@ async function startServer() {
         return;
       }
 
-      const orderId = generateOrderId();
+      const requestedOrderId =
+        typeof req.body?.orderId === "string"
+          ? req.body.orderId.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 32)
+          : "";
+      const orderId =
+        requestedOrderId &&
+        /^RDR-\d{6}-[A-Z0-9]{4,8}$/.test(requestedOrderId) &&
+        !findOrderById(requestedOrderId)
+          ? requestedOrderId
+          : generateOrderId();
       const files = Array.isArray(req.files) ? req.files : [];
       const attachments: StudioAsset[] = [];
 
@@ -738,10 +775,10 @@ async function startServer() {
         orderId,
         customerName: customerName.slice(0, 80),
         customerEmail: customerEmail.slice(0, 120),
-        taskTitle: taskTitle.slice(0, 120),
-        editType: editType.slice(0, 60),
-        instructions: instructions.slice(0, 2000),
-        deliveryFormat: deliveryFormat.slice(0, 60),
+        taskTitle: taskTitle.slice(0, 140),
+        editType: editType.slice(0, 80),
+        instructions: instructions.slice(0, 4000),
+        deliveryFormat: deliveryFormat.slice(0, 80),
         forwardTarget: SUPPORT_FORWARD_EMAIL,
         emailDispatchStatus: "queued_for_mail_client",
         status: "Queued",
@@ -757,9 +794,13 @@ async function startServer() {
       }
 
       db.orders.unshift(order);
+      db.orderStats = {
+        totalOrders: Math.max(db.orderStats?.totalOrders ?? 0, db.orders.length - 1) + 1,
+        completedOrders: db.orderStats?.completedOrders ?? 0,
+      };
       saveDatabase();
 
-      res.status(201).json({ order });
+      res.status(201).json({ order, orderStats: db.orderStats });
     } catch (err) {
       console.error("Order submission error:", err);
       res.status(500).json({
@@ -804,9 +845,61 @@ async function startServer() {
       res.status(400).json({ error: "Invalid order status." });
       return;
     }
+    const prevStatus = order.status;
     order.status = nextStatus;
+    if (prevStatus !== "Completed" && nextStatus === "Completed") {
+      db.orderStats = {
+        totalOrders: Math.max(db.orderStats?.totalOrders ?? 0, db.orders.length),
+        completedOrders: (db.orderStats?.completedOrders ?? 0) + 1,
+      };
+    }
     saveDatabase();
-    res.json({ order });
+    res.json({ order, orderStats: db.orderStats });
+  });
+
+  // Delete completed/cancelled order details and uploaded media files while retaining the order count
+  app.delete("/api/orders/:orderId", (req, res) => {
+    const normalized = req.params.orderId.trim().toUpperCase();
+    const idx = db.orders.findIndex(
+      (o) => o.orderId.trim().toUpperCase() === normalized
+    );
+    if (idx === -1) {
+      res.status(404).json({ error: "Order not found" });
+      return;
+    }
+
+    const [removed] = db.orders.splice(idx, 1);
+    const removedAssetIds = new Set(
+      (removed.attachments || []).map((att) => att.id)
+    );
+
+    for (let i = db.assets.length - 1; i >= 0; i--) {
+      const asset = db.assets[i];
+      if (!asset.isDefault && removedAssetIds.has(asset.id)) {
+        if (asset.url.includes("file=")) {
+          try {
+            const parsed = new URL(asset.url, "http://localhost");
+            const fname = path.basename(parsed.searchParams.get("file") || "");
+            const diskPath = path.join(UPLOAD_DIR, fname);
+            if (diskPath.startsWith(UPLOAD_DIR) && fs.existsSync(diskPath)) {
+              fs.unlinkSync(diskPath);
+            }
+          } catch {
+            // Ignore malformed file paths
+          }
+        }
+        db.assets.splice(i, 1);
+        broadcastAllRooms({ type: "asset:deleted", assetId: asset.id });
+      }
+    }
+
+    db.orderStats = {
+      totalOrders: Math.max(db.orderStats?.totalOrders ?? 0, db.orders.length + 1),
+      completedOrders: db.orderStats?.completedOrders ?? 0,
+    };
+
+    saveDatabase();
+    res.json({ deleted: true, orderId: removed.orderId, orderStats: db.orderStats });
   });
 
   // Custom Branded Links & Vanity Redirects

@@ -9,6 +9,7 @@
 6. Authenticated writes require `request.auth != null` with either `request.auth.token.email_verified == true` or `request.auth.token.firebase.sign_in_provider == 'google.com'`; admin privileges strictly require `request.auth.token.email_verified == true`.
 7. Order creation enforces `ownerUid == request.auth.uid`, initial `status == 'Queued'`, bounded arrays (`<= 12` attachments), valid bounded strings, and `createdAt == request.time && updatedAt == request.time`. Only verified studio admins can mutate `status`, `emailDispatchStatus`, or `dispatchNote`, and `orderId`/`ownerUid`/`createdAt` remain immutable.
 8. Public read/list queries on `/reviews` are constrained by `resource.data.isPublished == true`; `/orders` list queries enforce `isBootstrappedAdmin()` or `resource.data.ownerUid == request.auth.uid` (no blanket reads, no `get()`/`exists()` inside `allow list`).
+9. Persistent order counters (`/stats/orders`) store zero PII and only allow monotonic non-decreasing increments (`totalOrders` +1 per submitted order; `completedOrders` incrementable only by verified admins), and can never be deleted when completed order details are purged.
 
 ## Dirty Dozen Adversarial Payloads (Expected: PERMISSION_DENIED)
 1. Unauthenticated write or read to `/users/{uid}`, `/reviews/{reviewId}`, or `/orders/{orderId}`.

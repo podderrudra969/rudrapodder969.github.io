@@ -256,6 +256,26 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "StudioOrderStats": {
+      "title": "StudioOrderStats",
+      "description": "Persistent studio order counters retained after completed order details are deleted.",
+      "type": "object",
+      "properties": {
+        "totalOrders": {
+          "type": "integer",
+          "description": "Total number of customer orders ever submitted."
+        },
+        "completedOrders": {
+          "type": "integer",
+          "description": "Total number of orders completed by studio admins."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["totalOrders", "completedOrders", "updatedAt"]
     }
   },
   "firestore": {
@@ -274,6 +294,10 @@
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/CustomerOrder" },
       "description": "Customer editing orders accessible only to the submitting customer and verified studio admins."
+    },
+    "/stats/{statId}": {
+      "schema": { "$ref": "#/entities/StudioOrderStats" },
+      "description": "Aggregate order counters preserved when completed order details are deleted."
     }
   }
 }
