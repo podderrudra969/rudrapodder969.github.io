@@ -14,12 +14,9 @@ import {
   getOrderByIdFromFirestore,
   getWorkspaceAccessToken,
   recordCompletedOrderInFirestoreStats,
-  recordNewOrderInFirestoreStats,
   requestWorkspaceAccessToken,
-  saveOrderToFirestore,
   subscribeToOrdersInFirestore,
   subscribeToOrderStatsInFirestore,
-  updateOrderCustomerDispatchInFirestore,
   updateOrderStatusInFirestore,
   type StudioOrderStats,
 } from "../lib/firebase";
@@ -690,7 +687,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
   }, [fetchOrdersList]);
 
   useEffect(() => {
-    if (!currentUserUid) return;
+    if (!isStudioAdmin || !currentUserUid) return;
     const unsubscribeStats = subscribeToOrderStatsInFirestore(
       currentUserUid,
       (stats) => {
@@ -698,12 +695,12 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       }
     );
     return () => unsubscribeStats();
-  }, [currentUserUid, mergeOrderStats]);
+  }, [isStudioAdmin, currentUserUid, mergeOrderStats]);
 
   useEffect(() => {
-    if (!currentUserUid) return;
+    if (!isStudioAdmin || !currentUserUid) return;
     const unsubscribe = subscribeToOrdersInFirestore(
-      { isAdmin: isStudioAdmin, ownerUid: currentUserUid },
+      { isAdmin: true, ownerUid: currentUserUid },
       (firestoreOrders) => {
         const currentIds = new Set(
           firestoreOrders.map((o) => o.orderId.toUpperCase())
@@ -924,25 +921,10 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         created.emailDispatchStatus === "queued_for_mail_client"
           ? {
               ...created,
-              dispatchNote: `Order ${created.orderId} saved. Confirm customer-side Gmail dispatch to send your Order ID, full query, and attached media directly to ${FORWARD_EMAIL}.`,
+              dispatchNote: `Order ${created.orderId} saved. Send your Order ID, full editing query, and attached file(s) directly to ${FORWARD_EMAIL} below (no sign-in required).`,
             }
           : created;
 
-      try {
-        await saveOrderToFirestore(sanitizedCreated);
-      } catch (fsErr) {
-        console.warn("Could not sync order to Firestore:", fsErr);
-      }
-      try {
-        const updatedStats = await recordNewOrderInFirestoreStats(
-          Math.max(orderStats.totalOrders + 1, orders.length + 1)
-        );
-        if (updatedStats) {
-          mergeOrderStats(updatedStats);
-        }
-      } catch (statsErr) {
-        console.warn("Could not update Firestore order count:", statsErr);
-      }
       if (serverStats) {
         mergeOrderStats(serverStats);
       } else {
@@ -1263,16 +1245,6 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         phase: "sent_gmail",
         detail: dispatchNote,
       });
-
-      try {
-        await updateOrderCustomerDispatchInFirestore(updatedOrder.orderId, {
-          emailDispatchStatus: "customer_gmail_sent",
-          dispatchNote,
-          attachmentUrls: result.updatedAttachmentUrls,
-        });
-      } catch (fsErr) {
-        console.warn("Could not update Firestore customer dispatch receipt:", fsErr);
-      }
     } catch (err) {
       const classified = classifyFirebaseAuthError(err);
       setGmailSendError(
@@ -1954,13 +1926,13 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                       <span>
                         {gmailRedirectBanner.phase === "sent_gmail"
                           ? gmailRedirectBanner.detail ||
-                            `Order ${latestOrder.orderId}, full query, and attached file(s) sent from your Gmail to ${FORWARD_EMAIL}.`
+                            `Order ${latestOrder.orderId}, full query, and attached file(s) sent to ${FORWARD_EMAIL}.`
                           : gmailRedirectBanner.phase === "awaiting_confirmation"
-                            ? `Order ${latestOrder.orderId} confirmed — confirm in the dialog or click "Send Order + Video via Gmail" below to forward your Order ID, full query, and attached video from your Gmail to ${FORWARD_EMAIL}.`
+                            ? `Order ${latestOrder.orderId} confirmed — confirm in the dialog or tap below to send your Order ID, full query, and attached video directly to ${FORWARD_EMAIL} (no sign-in required).`
                             : gmailRedirectBanner.phase === "shared"
                               ? `Mail share sheet opened for Order ${latestOrder.orderId} with your video file(s) and full editing query.`
                               : gmailRedirectBanner.phase === "needs_file_tap"
-                                ? `Tap "Send Order + Video via Gmail" below to send your attached video file directly from your Gmail to ${FORWARD_EMAIL}.`
+                                ? `Tap "Send Video + Brief to Gmail App" below to attach your video file directly to Gmail.`
                                 : `Mail app opened for Order ${latestOrder.orderId} with your Order ID and full editing query.`}
                       </span>
                     </div>
@@ -2069,41 +2041,34 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
                   return (
                     <div className="flex flex-wrap gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => openCustomerGmailConfirm(latestOrder)}
-                        className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-primary-foreground shadow-[0_4px_14px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors cursor-pointer"
-                      >
-                        <Paperclip className="h-3.5 w-3.5" />
-                        <span>
-                          {latestOrder.emailDispatchStatus === "customer_gmail_sent"
-                            ? localFiles.length > 0
-                              ? "Resend Order + Video via Gmail"
-                              : "Resend Order via Gmail"
-                            : localFiles.length > 0
-                              ? "Send Order + Video via Gmail"
-                              : "Send Order via Gmail"}
-                        </span>
-                      </button>
-
-                      {canShareFilesToGmail && (
+                      {canShareFilesToGmail ? (
                         <button
                           type="button"
                           onClick={handleShareFilesToGmail}
-                          className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-primary-foreground shadow-[0_4px_14px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors cursor-pointer"
+                        >
+                          <Paperclip className="h-3.5 w-3.5" />
+                          <span>Send Video + Brief to Gmail App</span>
+                        </button>
+                      ) : (
+                        <a
+                          href={mailtoUrl}
+                          className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-primary-foreground shadow-[0_4px_14px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors"
                         >
                           <Mail className="h-3.5 w-3.5" />
-                          <span>Share File to Mail App</span>
-                        </button>
+                          <span>Open Mail / Gmail App</span>
+                        </a>
                       )}
 
-                      <a
-                        href={mailtoUrl}
-                        className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors"
-                      >
-                        <Mail className="h-3.5 w-3.5" />
-                        <span>Open Mail App</span>
-                      </a>
+                      {canShareFilesToGmail && (
+                        <a
+                          href={mailtoUrl}
+                          className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors"
+                        >
+                          <Mail className="h-3.5 w-3.5" />
+                          <span>Open Mail App</span>
+                        </a>
+                      )}
 
                       <a
                         href={gmailUrl}
@@ -2111,8 +2076,19 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors"
                       >
-                        <span>Gmail Compose</span>
+                        <span>Gmail Web</span>
                       </a>
+
+                      {currentUserUid && (
+                        <button
+                          type="button"
+                          onClick={() => openCustomerGmailConfirm(latestOrder)}
+                          className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors cursor-pointer"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          <span>Send via Google API</span>
+                        </button>
+                      )}
 
                       {playableAttachments.length > 0 && (
                         <button
@@ -2330,25 +2306,19 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                             <span className="font-mono text-[11px] text-slate-600 dark:text-[#a1a1aa]">
                               {formatDispatchLabel(order.emailDispatchStatus)}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => openCustomerGmailConfirm(order)}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline cursor-pointer"
+                            <a
+                              href={buildMailPayload(order).mailtoUrl}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
                             >
-                              <Paperclip className="h-3 w-3" />
-                              <span>
-                                {(recentLocalFiles[order.orderId]?.length ?? 0) > 0
-                                  ? "Send via Gmail + Video"
-                                  : "Send via Gmail"}
-                              </span>
-                            </button>
+                              <Mail className="h-3 w-3" />
+                              <span>Mail App</span>
+                            </a>
                             <a
                               href={gmailUrl}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-950 dark:text-[#a1a1aa] dark:hover:text-white hover:underline"
                             >
-                              <Mail className="h-3 w-3" />
                               <span>Gmail Web</span>
                             </a>
                           </div>
@@ -2515,57 +2485,74 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                 Cancel
               </button>
               {gmailConfirmState.files.length > 0 &&
-                typeof navigator !== "undefined" &&
-                typeof navigator.share === "function" &&
-                typeof navigator.canShare === "function" &&
-                navigator.canShare({ files: gmailConfirmState.files }) && (
-                  <button
-                    type="button"
-                    disabled={Boolean(gmailSendingStage)}
-                    onClick={() => {
-                      const targetOrder = gmailConfirmState.order;
-                      const targetFiles = gmailConfirmState.files;
-                      const { subject, body, mailtoUrl } = buildMailPayload(targetOrder);
-                      void navigator
-                        .share({
-                          files: targetFiles,
-                          title: subject,
-                          text: body,
-                        })
-                        .then(() => {
-                          setGmailConfirmState(null);
-                          setGmailRedirectBanner({
-                            orderId: targetOrder.orderId,
-                            phase: "shared",
-                          });
-                        })
-                        .catch((err) => {
-                          if (err instanceof Error && err.name === "AbortError") {
-                            return;
-                          }
-                          hiddenMailtoLinkRef.current?.setAttribute("href", mailtoUrl);
-                          hiddenMailtoLinkRef.current?.click();
+              typeof navigator !== "undefined" &&
+              typeof navigator.share === "function" &&
+              typeof navigator.canShare === "function" &&
+              navigator.canShare({ files: gmailConfirmState.files }) ? (
+                <button
+                  type="button"
+                  disabled={Boolean(gmailSendingStage)}
+                  onClick={() => {
+                    const targetOrder = gmailConfirmState.order;
+                    const targetFiles = gmailConfirmState.files;
+                    const { subject, body, mailtoUrl } = buildMailPayload(targetOrder);
+                    void navigator
+                      .share({
+                        files: targetFiles,
+                        title: subject,
+                        text: body,
+                      })
+                      .then(() => {
+                        setGmailConfirmState(null);
+                        setGmailRedirectBanner({
+                          orderId: targetOrder.orderId,
+                          phase: "shared",
                         });
-                    }}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-100 px-4 py-2.5 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
-                  >
-                    <Paperclip className="h-3.5 w-3.5" />
-                    <span>Share Video to Gmail App</span>
-                  </button>
-                )}
-              <button
-                type="button"
-                disabled={Boolean(gmailSendingStage)}
-                onClick={handleConfirmCustomerGmailSend}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-xs font-semibold text-primary-foreground shadow-[0_6px_18px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors cursor-pointer disabled:opacity-60"
-              >
-                <Send className="h-3.5 w-3.5" />
-                <span>
-                  {gmailSendingStage
-                    ? "Sending..."
-                    : "Confirm & Send via Gmail"}
-                </span>
-              </button>
+                      })
+                      .catch((err) => {
+                        if (err instanceof Error && err.name === "AbortError") {
+                          return;
+                        }
+                        hiddenMailtoLinkRef.current?.setAttribute("href", mailtoUrl);
+                        hiddenMailtoLinkRef.current?.click();
+                      });
+                  }}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-xs font-semibold text-primary-foreground shadow-[0_6px_18px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Paperclip className="h-3.5 w-3.5" />
+                  <span>Send Video + Brief to Gmail App</span>
+                </button>
+              ) : (
+                <a
+                  href={buildMailPayload(gmailConfirmState.order).mailtoUrl}
+                  onClick={() => {
+                    setGmailConfirmState(null);
+                    setGmailRedirectBanner({
+                      orderId: gmailConfirmState.order.orderId,
+                      phase: "opened",
+                    });
+                  }}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-xs font-semibold text-primary-foreground shadow-[0_6px_18px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors"
+                >
+                  <Mail className="h-3.5 w-3.5" />
+                  <span>Open Mail / Gmail App</span>
+                </a>
+              )}
+              {currentUserUid && (
+                <button
+                  type="button"
+                  disabled={Boolean(gmailSendingStage)}
+                  onClick={handleConfirmCustomerGmailSend}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-100 px-4 py-2.5 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>
+                    {gmailSendingStage
+                      ? "Sending..."
+                      : "Send via Google Account"}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         </div>

@@ -37,14 +37,12 @@ import type { StudioAsset, TimelineClip } from "./types/studio";
 const PROTECTED_SERVICE_ROUTES = new Set<StudioRoute>([
   "editor",
   "vault",
-  "orders",
   "reviews",
 ]);
 
 const SERVICE_ROUTE_LABELS: Partial<Record<StudioRoute, string>> = {
   editor: "Live Timeline",
   vault: "Cloud Vault",
-  orders: "Order Desk",
   reviews: "Customer Reviews",
 };
 

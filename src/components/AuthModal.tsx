@@ -190,8 +190,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <div className="space-y-4">
             <p className="text-[13px] sm:text-sm text-slate-700 dark:text-[#d4d4d8] leading-relaxed">
               {isServiceGate
-                ? `Please sign in first before using ${requiredServiceLabel}. Once signed in, every tool on the site—including Live Timeline, Cloud Vault, Order Desk, and Customer Reviews—unlocks automatically.`
-                : "Sign in once with your Google account to use the Live Timeline, Cloud Vault, Order Desk, and Customer Reviews."}
+                ? `Please sign in first before using ${requiredServiceLabel}. Once signed in, Live Timeline, Cloud Vault, and Customer Reviews unlock automatically.`
+                : "Sign in once with your Google account to use the Live Timeline, Cloud Vault, and Customer Reviews."}
             </p>
 
             {authError?.isUnauthorizedDomain ? (
