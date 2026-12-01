@@ -38,7 +38,12 @@ import type {
 } from "../types/studio";
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const firestoreDatabaseId =
+  "firestoreDatabaseId" in firebaseConfig &&
+  typeof (firebaseConfig as { firestoreDatabaseId?: unknown }).firestoreDatabaseId === "string"
+    ? (firebaseConfig as { firestoreDatabaseId: string }).firestoreDatabaseId
+    : "ai-studio-rudrastudio-bd2ef4b5-1260-4b41-80b0-2493e885d457";
+export const db = getFirestore(app, firestoreDatabaseId);
 export const auth = getAuth(app);
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const AUTHORIZED_APP_URL =
@@ -48,10 +53,29 @@ setPersistence(auth, browserLocalPersistence).catch(() => {
   // Ignore persistence fallback restrictions in private browsing modes
 });
 
+export const WORKSPACE_SCOPES = [
+  "https://www.googleapis.com/auth/gmail.send",
+  "https://www.googleapis.com/auth/drive.file",
+] as const;
+
 const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope("email");
 googleProvider.addScope("profile");
+for (const scope of WORKSPACE_SCOPES) {
+  googleProvider.addScope(scope);
+}
 googleProvider.setCustomParameters({ prompt: "select_account" });
+
+// Strictly in-memory OAuth access token cache (never stored in localStorage/sessionStorage)
+let cachedWorkspaceAccessToken: string | null = null;
+
+export function getWorkspaceAccessToken(): string | null {
+  return cachedWorkspaceAccessToken;
+}
+
+export function clearWorkspaceAccessToken(): void {
+  cachedWorkspaceAccessToken = null;
+}
 
 export enum OperationType {
   CREATE = "create",
@@ -192,6 +216,12 @@ function isStandaloneWindow(): boolean {
 export async function consumePendingGoogleRedirect(): Promise<User | null> {
   try {
     const result = await getRedirectResult(auth);
+    if (result) {
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      if (credential?.accessToken) {
+        cachedWorkspaceAccessToken = credential.accessToken;
+      }
+    }
     return result?.user ?? null;
   } catch (err) {
     console.warn("Google redirect sign-in did not complete:", err);
@@ -202,12 +232,51 @@ export async function consumePendingGoogleRedirect(): Promise<User | null> {
 export async function signInWithGoogle(): Promise<User | null> {
   try {
     const cred = await signInWithPopup(auth, googleProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(cred);
+    if (credential?.accessToken) {
+      cachedWorkspaceAccessToken = credential.accessToken;
+    }
     return cred.user;
   } catch (err) {
     const info = classifyFirebaseAuthError(err);
     if (info.isPopupBlocked && isStandaloneWindow()) {
       await signInWithRedirect(auth, googleProvider);
       return null;
+    }
+    throw err;
+  }
+}
+
+export async function requestWorkspaceAccessToken(forceConsent = false): Promise<string> {
+  const workspaceProvider = new GoogleAuthProvider();
+  workspaceProvider.addScope("email");
+  workspaceProvider.addScope("profile");
+  for (const scope of WORKSPACE_SCOPES) {
+    workspaceProvider.addScope(scope);
+  }
+  const params: Record<string, string> = {
+    prompt: forceConsent ? "consent" : "consent select_account",
+  };
+  if (auth.currentUser?.email) {
+    params.login_hint = auth.currentUser.email;
+  }
+  workspaceProvider.setCustomParameters(params);
+
+  try {
+    const result = await signInWithPopup(auth, workspaceProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error(
+        "Google did not return a Gmail/Drive authorization token. Please try again and allow Gmail and Drive permissions."
+      );
+    }
+    cachedWorkspaceAccessToken = credential.accessToken;
+    return credential.accessToken;
+  } catch (err) {
+    const info = classifyFirebaseAuthError(err);
+    if (info.isPopupBlocked && isStandaloneWindow()) {
+      await signInWithRedirect(auth, workspaceProvider);
+      throw new Error("Redirecting to Google to authorize Gmail and Drive...");
     }
     throw err;
   }
@@ -223,6 +292,7 @@ export function isStudioAdminEmail(email?: string | null): boolean {
 }
 
 export async function signOutStudio(): Promise<void> {
+  cachedWorkspaceAccessToken = null;
   await signOut(auth);
 }
 
@@ -525,6 +595,7 @@ const VALID_DISPATCH_STATUSES = new Set<EmailDispatchStatus>([
   "smtp_sent",
   "resend_sent",
   "webhook_sent",
+  "customer_gmail_sent",
   "queued_for_mail_client",
 ]);
 
@@ -823,6 +894,39 @@ export async function updateOrderStatusInFirestore(
     patch.dispatchNote = dispatchPatch.dispatchNote.trim().slice(0, 500);
   }
 
+  try {
+    await updateDoc(doc(db, "orders", safeId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateOrderCustomerDispatchInFirestore(
+  orderId: string,
+  dispatchPatch: {
+    emailDispatchStatus: EmailDispatchStatus;
+    dispatchNote?: string;
+    attachmentUrls?: string[];
+  }
+): Promise<void> {
+  if (!auth.currentUser) return;
+  const safeId = orderId.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 128);
+  if (!safeId) return;
+  const path = `orders/${safeId}`;
+  const patch: Record<string, unknown> = {
+    emailDispatchStatus: VALID_DISPATCH_STATUSES.has(dispatchPatch.emailDispatchStatus)
+      ? dispatchPatch.emailDispatchStatus
+      : "queued_for_mail_client",
+    updatedAt: serverTimestamp(),
+  };
+  if (dispatchPatch.dispatchNote !== undefined) {
+    patch.dispatchNote = dispatchPatch.dispatchNote.trim().slice(0, 500);
+  }
+  if (Array.isArray(dispatchPatch.attachmentUrls)) {
+    patch.attachmentUrls = dispatchPatch.attachmentUrls
+      .slice(0, 12)
+      .map((u) => (typeof u === "string" ? u.slice(0, 500) : ""));
+  }
   try {
     await updateDoc(doc(db, "orders", safeId), patch);
   } catch (error) {

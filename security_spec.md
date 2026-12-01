@@ -7,7 +7,7 @@
 4. Every document ID must match `^[a-zA-Z0-9_\-]+$` and stay within 128 chars.
 5. Users can only create and update their own `/users/{uid}` and `/users/{uid}/private/info` records; non-admin consumers are strictly restricted to `studioRole == 'Client'`, `uid` and `createdAt` are immutable after creation, and timestamps must equal `request.time`.
 6. Authenticated writes require `request.auth != null` with either `request.auth.token.email_verified == true` or `request.auth.token.firebase.sign_in_provider == 'google.com'`; admin privileges strictly require `request.auth.token.email_verified == true`.
-7. Order creation enforces `ownerUid == request.auth.uid`, initial `status == 'Queued'`, bounded arrays (`<= 12` attachments), valid bounded strings, and `createdAt == request.time && updatedAt == request.time`. Only verified studio admins can mutate `status`, `emailDispatchStatus`, or `dispatchNote`, and `orderId`/`ownerUid`/`createdAt` remain immutable.
+7. Order creation enforces `ownerUid == request.auth.uid`, initial `status == 'Queued'`, bounded arrays (`<= 12` attachments), valid bounded strings, and `createdAt == request.time && updatedAt == request.time`. Only verified studio admins can mutate `status`; order owners may update `emailDispatchStatus`, `dispatchNote`, `attachmentUrls`, and `updatedAt` while keeping `status`, `orderId`, `ownerUid`, and `createdAt` immutable.
 8. Public read/list queries on `/reviews` are constrained by `resource.data.isPublished == true`; `/orders` list queries enforce `isBootstrappedAdmin()` or `resource.data.ownerUid == request.auth.uid` (no blanket reads, no `get()`/`exists()` inside `allow list`).
 9. Persistent order counters (`/stats/orders`) store zero PII and only allow monotonic non-decreasing increments (`totalOrders` +1 per submitted order; `completedOrders` incrementable only by verified admins), and can never be deleted when completed order details are purged.
 
@@ -21,6 +21,6 @@
 7. Unbounded `displayName` (> 60 chars), `quote` (> 600 chars), `instructions` (> 4000 chars), or attachment arrays (> 12 entries).
 8. Invalid `studioRole`, `projectType`, `status`, `emailDispatchStatus`, or out-of-range `rating` outside the explicit allowlist.
 9. Blanket `list` query scraping `/users` without `uid == request.auth.uid`, listing unpublished reviews (`isPublished == false`), or listing another user's `/orders`.
-10. Non-admin customer attempting to create an order pre-marked `Completed` or update `status` / `dispatchNote` on an existing order.
+10. Non-admin customer attempting to create an order pre-marked `Completed` or update `status` on an existing order.
 11. Oversized document ID (> 128 chars) or path-injection characters (`../`).
 12. Non-owner, non-admin attempting to edit or delete another customer's review or order.

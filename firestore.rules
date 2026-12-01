@@ -196,6 +196,7 @@ service cloud.firestore {
           'smtp_sent',
           'resend_sent',
           'webhook_sent',
+          'customer_gmail_sent',
           'queued_for_mail_client'
         ]
         && (!('dispatchNote' in data) || (data.dispatchNote is string && data.dispatchNote.size() <= 500))
@@ -323,8 +324,14 @@ service cloud.firestore {
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && isAdmin()
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'emailDispatchStatus', 'dispatchNote', 'updatedAt']);
+        && (
+          (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'emailDispatchStatus', 'dispatchNote', 'updatedAt']))
+          || (isOwner(existing().ownerUid)
+            && existing().status != 'Completed'
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['emailDispatchStatus', 'dispatchNote', 'attachmentUrls', 'updatedAt']))
+        );
       allow delete: if isValidId(orderId) && isAdmin();
     }
 

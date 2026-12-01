@@ -173,6 +173,7 @@ export type EmailDispatchStatus =
   | "smtp_sent"
   | "resend_sent"
   | "webhook_sent"
+  | "customer_gmail_sent"
   | "queued_for_mail_client";
 
 export interface CustomerOrder {

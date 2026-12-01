@@ -18,6 +18,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useStudioSocket } from "./hooks/useStudioSocket";
 import {
   auth,
+  clearWorkspaceAccessToken,
   consumePendingGoogleRedirect,
   isStudioAdminEmail,
   loadOrCreateUserProfile,
@@ -197,6 +198,7 @@ export default function App() {
     consumePendingGoogleRedirect().catch(() => null);
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) {
+        clearWorkspaceAccessToken();
         userProfileRef.current = null;
         setUserProfile(null);
         authLoadingRef.current = false;

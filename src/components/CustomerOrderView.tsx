@@ -8,16 +8,26 @@ import type {
 import { apiUrl, getApiBaseOrigin, mediaUrl, staticUrl } from "../lib/api";
 import { copyToClipboard } from "../lib/clipboard";
 import {
+  clearWorkspaceAccessToken,
+  classifyFirebaseAuthError,
   deleteOrderFromFirestore,
   getOrderByIdFromFirestore,
+  getWorkspaceAccessToken,
   recordCompletedOrderInFirestoreStats,
   recordNewOrderInFirestoreStats,
+  requestWorkspaceAccessToken,
   saveOrderToFirestore,
   subscribeToOrdersInFirestore,
   subscribeToOrderStatsInFirestore,
+  updateOrderCustomerDispatchInFirestore,
   updateOrderStatusInFirestore,
   type StudioOrderStats,
 } from "../lib/firebase";
+import {
+  GMAIL_DIRECT_ATTACHMENT_LIMIT_BYTES,
+  sendOrderViaCustomerGmail,
+  WorkspaceAuthError,
+} from "../lib/gmailForwarder";
 import { downloadStudioMedia } from "../lib/download";
 import { formatBytes } from "../lib/timecode";
 import { LiquidGlassSurface } from "@/components/ui/liquid-glass-surface";
@@ -29,12 +39,13 @@ import {
   Image as ImageIcon,
   Mail,
   Music,
+  Paperclip,
   Plus,
-  RefreshCw,
   Search,
   Send,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 
 const FORWARD_EMAIL = "podderrudra969@gmail.com";
@@ -209,14 +220,14 @@ function mergeOrderLists(
 
 function formatDispatchLabel(status: EmailDispatchStatus): string {
   switch (status) {
+    case "customer_gmail_sent":
+      return `Sent via your Gmail to ${FORWARD_EMAIL}`;
     case "resend_sent":
-      return `Auto-emailed to ${FORWARD_EMAIL} (Resend)`;
     case "smtp_sent":
-      return `Auto-emailed to ${FORWARD_EMAIL} (SMTP)`;
     case "webhook_sent":
-      return `Forwarded to ${FORWARD_EMAIL} (Webhook)`;
+      return `Forwarded to ${FORWARD_EMAIL}`;
     default:
-      return `Ready to forward to ${FORWARD_EMAIL}`;
+      return `Ready to send via Gmail to ${FORWARD_EMAIL}`;
   }
 }
 
@@ -400,7 +411,7 @@ function createLocalFallbackOrder(params: {
     deliveryFormat: params.deliveryFormat,
     forwardTarget: FORWARD_EMAIL,
     emailDispatchStatus: "queued_for_mail_client",
-    dispatchNote: `Order ${orderId} synced to Studio Cloud Database. If you attached raw media files while the upload server is offline, tap Forward via Gmail or Open Mail App below to send them to ${FORWARD_EMAIL}.`,
+    dispatchNote: `Order ${orderId} saved. Confirm below to send your Order ID, full editing query, and attached file(s) directly from your Gmail to ${FORWARD_EMAIL}.`,
     status: "Queued",
     attachments,
     createdAt: now.toISOString(),
@@ -456,11 +467,17 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     return cached.find((o) => o.orderId.toUpperCase() === storedId) ?? null;
   });
   const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
-  const [resendingOrderId, setResendingOrderId] = useState<string | null>(null);
   const [recentLocalFiles, setRecentLocalFiles] = useState<Record<string, File[]>>({});
+  const [gmailConfirmState, setGmailConfirmState] = useState<{
+    order: CustomerOrder;
+    files: File[];
+  } | null>(null);
+  const [gmailSendingStage, setGmailSendingStage] = useState<string | null>(null);
+  const [gmailSendError, setGmailSendError] = useState<string | null>(null);
   const [gmailRedirectBanner, setGmailRedirectBanner] = useState<{
     orderId: string;
-    phase: "redirecting" | "opened" | "shared" | "needs_file_tap";
+    phase: "awaiting_confirmation" | "sent_gmail" | "opened" | "shared" | "needs_file_tap";
+    detail?: string;
   } | null>(null);
   const [deletingOrderIds, setDeletingOrderIds] = useState<Record<string, boolean>>({});
   const [adminStatusFilter, setAdminStatusFilter] = useState<"All" | OrderStatus>("All");
@@ -468,7 +485,6 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const receiptSectionRef = useRef<HTMLDivElement>(null);
   const hiddenMailtoLinkRef = useRef<HTMLAnchorElement>(null);
-  const redirectTimerRef = useRef<number | null>(null);
   const autoDeleteTimersRef = useRef<Map<string, number>>(new Map());
   const deletedOrderIdsRef = useRef<Set<string>>(new Set());
   const prevFirestoreIdsRef = useRef<Set<string>>(new Set());
@@ -477,9 +493,6 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
   useEffect(() => {
     return () => {
-      if (redirectTimerRef.current !== null) {
-        window.clearTimeout(redirectTimerRef.current);
-      }
       for (const timer of autoDeleteTimersRef.current.values()) {
         window.clearTimeout(timer);
       }
@@ -903,71 +916,20 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     const submittedFiles = [...queuedFiles];
     const preGeneratedOrderId = generateClientOrderId();
 
-    const launchMailtoApp = (mailtoUrl: string) => {
-      const link = hiddenMailtoLinkRef.current;
-      if (link) {
-        link.setAttribute("href", mailtoUrl);
-        link.click();
-      } else if (typeof window !== "undefined") {
-        window.location.assign(mailtoUrl);
-      }
-    };
-
-    const triggerMailAppRedirect = async (order: CustomerOrder) => {
-      const { subject, body, mailtoUrl } = buildMailPayload(order);
-      const hasHostedMediaUrls = order.attachments.some(
-        (a) =>
-          Boolean(a.url) &&
-          !a.url.startsWith("blob:") &&
-          !a.url.startsWith("data:")
-      );
-      const canShareWithFiles =
-        submittedFiles.length > 0 &&
-        typeof navigator !== "undefined" &&
-        typeof navigator.share === "function" &&
-        typeof navigator.canShare === "function" &&
-        navigator.canShare({ files: submittedFiles });
-
-      if (!hasHostedMediaUrls && canShareWithFiles) {
-        try {
-          await navigator.share({
-            files: submittedFiles,
-            title: subject,
-            text: body,
-          });
-          setGmailRedirectBanner({ orderId: order.orderId, phase: "shared" });
-          return;
-        } catch (shareErr) {
-          if (shareErr instanceof Error && shareErr.name === "AbortError") {
-            launchMailtoApp(mailtoUrl);
-            setGmailRedirectBanner({
-              orderId: order.orderId,
-              phase: "needs_file_tap",
-            });
-            return;
-          }
-          launchMailtoApp(mailtoUrl);
-          setGmailRedirectBanner({
-            orderId: order.orderId,
-            phase: "needs_file_tap",
-          });
-          return;
-        }
-      }
-
-      launchMailtoApp(mailtoUrl);
-      setGmailRedirectBanner({
-        orderId: order.orderId,
-        phase: hasHostedMediaUrls && canShareWithFiles ? "needs_file_tap" : "opened",
-      });
-    };
-
     const finalizeCreatedOrder = async (
       created: CustomerOrder,
       serverStats?: StudioOrderStats
     ) => {
+      const sanitizedCreated: CustomerOrder =
+        created.emailDispatchStatus === "queued_for_mail_client"
+          ? {
+              ...created,
+              dispatchNote: `Order ${created.orderId} saved. Confirm customer-side Gmail dispatch to send your Order ID, full query, and attached media directly to ${FORWARD_EMAIL}.`,
+            }
+          : created;
+
       try {
-        await saveOrderToFirestore(created);
+        await saveOrderToFirestore(sanitizedCreated);
       } catch (fsErr) {
         console.warn("Could not sync order to Firestore:", fsErr);
       }
@@ -992,17 +954,17 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       if (submittedFiles.length > 0) {
         setRecentLocalFiles((prev) => ({
           ...prev,
-          [created.orderId]: submittedFiles,
+          [sanitizedCreated.orderId]: submittedFiles,
         }));
       }
       setOrders((prev) => {
-        const next = mergeOrderLists([created], prev);
-        persistCachedOrders(next, created.orderId);
+        const next = mergeOrderLists([sanitizedCreated], prev);
+        persistCachedOrders(next, sanitizedCreated.orderId);
         return next;
       });
-      selectOrderReceipt(created);
-      if (created.attachments.length > 0) {
-        onOrderAssetsCreated(created.attachments);
+      selectOrderReceipt(sanitizedCreated);
+      if (sanitizedCreated.attachments.length > 0) {
+        onOrderAssetsCreated(sanitizedCreated.attachments);
       }
       setTaskTitle("");
       setInstructions("");
@@ -1010,7 +972,15 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       setSearchQuery("");
       setLookupError(null);
 
-      setGmailRedirectBanner({ orderId: created.orderId, phase: "redirecting" });
+      setGmailSendError(null);
+      setGmailConfirmState({
+        order: sanitizedCreated,
+        files: submittedFiles,
+      });
+      setGmailRedirectBanner({
+        orderId: sanitizedCreated.orderId,
+        phase: "awaiting_confirmation",
+      });
       if (typeof window !== "undefined") {
         window.requestAnimationFrame(() => {
           receiptSectionRef.current?.scrollIntoView({
@@ -1018,13 +988,6 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
             block: "nearest",
           });
         });
-        if (redirectTimerRef.current !== null) {
-          window.clearTimeout(redirectTimerRef.current);
-        }
-        redirectTimerRef.current = window.setTimeout(() => {
-          redirectTimerRef.current = null;
-          void triggerMailAppRedirect(created);
-        }, 120);
       }
     };
 
@@ -1213,44 +1176,114 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     });
   };
 
-  const handleResendServerEmail = async (orderId: string) => {
-    setResendingOrderId(orderId);
-    setQueueActionError(null);
+  const openCustomerGmailConfirm = (order: CustomerOrder) => {
+    setGmailSendError(null);
+    setGmailSendingStage(null);
+    setGmailConfirmState({
+      order,
+      files: recentLocalFiles[order.orderId] || [],
+    });
+  };
+
+  const handleConfirmCustomerGmailSend = async () => {
+    if (!gmailConfirmState || gmailSendingStage) return;
+    const { order, files } = gmailConfirmState;
+    setGmailSendError(null);
+    setGmailSendingStage("Checking your Gmail & Google Drive permission...");
+
     try {
-      const res = await fetch(
-        apiUrl(`/api/orders/${encodeURIComponent(orderId)}/resend`),
-        {
-          method: "POST",
-        }
-      );
-      if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error || `Resend failed (${res.status})`);
+      let token = getWorkspaceAccessToken();
+      if (!token) {
+        token = await requestWorkspaceAccessToken();
       }
-      const data = (await res.json()) as { order?: CustomerOrder };
-      if (data.order) {
-        const updated = normalizeOrder(data.order);
-        setOrders((prev) => {
-          const next = prev.map((o) =>
-            o.orderId === updated.orderId ? updated : o
-          );
-          persistCachedOrders(next);
-          return next;
+
+      let result;
+      try {
+        result = await sendOrderViaCustomerGmail({
+          accessToken: token,
+          order,
+          files,
+          recipientEmail: FORWARD_EMAIL,
+          onStageChange: setGmailSendingStage,
         });
-        setLatestOrder((prev) =>
-          prev && prev.orderId === updated.orderId ? updated : prev
+      } catch (err) {
+        if (err instanceof WorkspaceAuthError) {
+          clearWorkspaceAccessToken();
+          setGmailSendingStage("Requesting fresh Gmail & Drive approval...");
+          const freshToken = await requestWorkspaceAccessToken(true);
+          result = await sendOrderViaCustomerGmail({
+            accessToken: freshToken,
+            order,
+            files,
+            recipientEmail: FORWARD_EMAIL,
+            onStageChange: setGmailSendingStage,
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      const attachedNames = result.directlyAttachedFiles;
+      const driveNames = result.driveSharedFiles.map((d) => d.fileName);
+      let dispatchNote = `Sent directly from your Gmail to ${FORWARD_EMAIL} with Order ID and full editing query.`;
+      if (attachedNames.length > 0 && driveNames.length > 0) {
+        dispatchNote = `Sent from your Gmail to ${FORWARD_EMAIL} with attached media (${attachedNames.join(", ")}) and Google Drive link(s) (${driveNames.join(", ")}).`;
+      } else if (attachedNames.length > 0) {
+        dispatchNote = `Sent from your Gmail to ${FORWARD_EMAIL} with attached file(s): ${attachedNames.join(", ")}.`;
+      } else if (driveNames.length > 0) {
+        dispatchNote = `Sent from your Gmail to ${FORWARD_EMAIL} with shared Google Drive video link(s): ${driveNames.join(", ")}.`;
+      }
+
+      const dispatchedAt = new Date().toISOString();
+      const updatedAttachments = order.attachments.map((att, idx) => {
+        const nextUrl = result.updatedAttachmentUrls[idx];
+        return nextUrl ? { ...att, url: nextUrl } : att;
+      });
+      const updatedOrder: CustomerOrder = normalizeOrder({
+        ...order,
+        attachments: updatedAttachments,
+        emailDispatchStatus: "customer_gmail_sent",
+        dispatchNote,
+        lastDispatchedAt: dispatchedAt,
+      });
+
+      setOrders((prev) => {
+        const next = prev.map((o) =>
+          o.orderId === updatedOrder.orderId ? updatedOrder : o
         );
+        persistCachedOrders(next, updatedOrder.orderId);
+        return next;
+      });
+      setLatestOrder((prev) =>
+        prev && prev.orderId === updatedOrder.orderId ? updatedOrder : prev
+      );
+      setGmailConfirmState(null);
+      setGmailRedirectBanner({
+        orderId: updatedOrder.orderId,
+        phase: "sent_gmail",
+        detail: dispatchNote,
+      });
+
+      try {
+        await updateOrderCustomerDispatchInFirestore(updatedOrder.orderId, {
+          emailDispatchStatus: "customer_gmail_sent",
+          dispatchNote,
+          attachmentUrls: result.updatedAttachmentUrls,
+        });
+      } catch (fsErr) {
+        console.warn("Could not update Firestore customer dispatch receipt:", fsErr);
       }
     } catch (err) {
-      setQueueActionError(
-        getApiBaseOrigin()
-          ? `Studio upload server is currently offline—use Forward via Gmail or Open Mail App to send this brief to ${FORWARD_EMAIL}.`
+      const classified = classifyFirebaseAuthError(err);
+      setGmailSendError(
+        classified.isPopupClosed || classified.isPopupBlocked
+          ? classified.message
           : err instanceof Error
             ? err.message
-            : "Unable to dispatch email for this order."
+            : "Unable to send order via Gmail right now."
       );
     } finally {
-      setResendingOrderId(null);
+      setGmailSendingStage(null);
     }
   };
 
@@ -1907,17 +1940,28 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                   gmailRedirectBanner.orderId === latestOrder.orderId && (
                     <div
                       role="status"
-                      className="rounded-xl bg-primary/10 dark:bg-primary/15 px-3.5 py-2.5 text-xs font-medium text-primary flex items-center gap-2"
+                      className={`rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 ${
+                        gmailRedirectBanner.phase === "sent_gmail"
+                          ? "bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
+                          : "bg-primary/10 dark:bg-primary/15 text-primary"
+                      }`}
                     >
-                      <Mail className="h-3.5 w-3.5 shrink-0" />
+                      {gmailRedirectBanner.phase === "sent_gmail" ? (
+                        <Check className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <Mail className="h-3.5 w-3.5 shrink-0" />
+                      )}
                       <span>
-                        {gmailRedirectBanner.phase === "redirecting"
-                          ? `Order ${latestOrder.orderId} confirmed — redirecting to Mail app with your video file(s), Order ID, and full editing query...`
-                          : gmailRedirectBanner.phase === "shared"
-                            ? `Mail share sheet opened for Order ${latestOrder.orderId} with your video file(s) and full editing query.`
-                            : gmailRedirectBanner.phase === "needs_file_tap"
-                              ? `Mail app prepared for Order ${latestOrder.orderId}. Tap "Send Files + Brief to Mail App" below to attach your raw video file directly inside Gmail/Mail.`
-                              : `Mail app opened for Order ${latestOrder.orderId} with your Order ID, full query, and uploaded file links.`}
+                        {gmailRedirectBanner.phase === "sent_gmail"
+                          ? gmailRedirectBanner.detail ||
+                            `Order ${latestOrder.orderId}, full query, and attached file(s) sent from your Gmail to ${FORWARD_EMAIL}.`
+                          : gmailRedirectBanner.phase === "awaiting_confirmation"
+                            ? `Order ${latestOrder.orderId} confirmed — confirm in the dialog or click "Send Order + Video via Gmail" below to forward your Order ID, full query, and attached video from your Gmail to ${FORWARD_EMAIL}.`
+                            : gmailRedirectBanner.phase === "shared"
+                              ? `Mail share sheet opened for Order ${latestOrder.orderId} with your video file(s) and full editing query.`
+                              : gmailRedirectBanner.phase === "needs_file_tap"
+                                ? `Tap "Send Order + Video via Gmail" below to send your attached video file directly from your Gmail to ${FORWARD_EMAIL}.`
+                                : `Mail app opened for Order ${latestOrder.orderId} with your Order ID and full editing query.`}
                       </span>
                     </div>
                   )}
@@ -1977,20 +2021,21 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                   )}
                 </div>
 
-                {latestOrder.dispatchNote && (
-                  <p className="text-xs text-slate-600 dark:text-[#a1a1aa] rounded-xl bg-slate-900/[0.045] dark:bg-white/[0.05] px-3.5 py-2.5 shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)]">
-                    {latestOrder.dispatchNote}
-                    {latestOrder.lastDispatchedAt && (
-                      <span className="block font-mono text-[11px] mt-1 tabular-nums text-slate-500 dark:text-[#8e8e93]">
-                        Last dispatched: {new Date(latestOrder.lastDispatchedAt).toLocaleString()}
-                      </span>
-                    )}
-                  </p>
-                )}
+                {latestOrder.dispatchNote &&
+                  !latestOrder.dispatchNote.toLowerCase().includes("smtp") &&
+                  !latestOrder.dispatchNote.toLowerCase().includes("resend secrets") && (
+                    <p className="text-xs text-slate-600 dark:text-[#a1a1aa] rounded-xl bg-slate-900/[0.045] dark:bg-white/[0.05] px-3.5 py-2.5 shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.08)]">
+                      {latestOrder.dispatchNote}
+                      {latestOrder.lastDispatchedAt && (
+                        <span className="block font-mono text-[11px] mt-1 tabular-nums text-slate-500 dark:text-[#8e8e93]">
+                          Sent: {new Date(latestOrder.lastDispatchedAt).toLocaleString()}
+                        </span>
+                      )}
+                    </p>
+                  )}
 
                 {(() => {
                   const { subject, body, gmailUrl, mailtoUrl } = buildMailPayload(latestOrder);
-                  const isResending = resendingOrderId === latestOrder.orderId;
                   const playableAttachments = latestOrder.attachments.filter((a) =>
                     Boolean(a.url)
                   );
@@ -2009,6 +2054,10 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                         title: subject,
                         text: body,
                       });
+                      setGmailRedirectBanner({
+                        orderId: latestOrder.orderId,
+                        phase: "shared",
+                      });
                     } catch (err) {
                       if (err instanceof Error && err.name === "AbortError") {
                         return;
@@ -2020,44 +2069,51 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
                   return (
                     <div className="flex flex-wrap gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => openCustomerGmailConfirm(latestOrder)}
+                        className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-primary-foreground shadow-[0_4px_14px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors cursor-pointer"
+                      >
+                        <Paperclip className="h-3.5 w-3.5" />
+                        <span>
+                          {latestOrder.emailDispatchStatus === "customer_gmail_sent"
+                            ? localFiles.length > 0
+                              ? "Resend Order + Video via Gmail"
+                              : "Resend Order via Gmail"
+                            : localFiles.length > 0
+                              ? "Send Order + Video via Gmail"
+                              : "Send Order via Gmail"}
+                        </span>
+                      </button>
+
                       {canShareFilesToGmail && (
                         <button
                           type="button"
                           onClick={handleShareFilesToGmail}
-                          className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-primary-foreground shadow-[0_4px_14px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors cursor-pointer"
                         >
                           <Mail className="h-3.5 w-3.5" />
-                          <span>Send Files + Brief to Mail App</span>
+                          <span>Share File to Mail App</span>
                         </button>
                       )}
+
                       <a
                         href={mailtoUrl}
-                        className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold transition-colors ${
-                          canShareFilesToGmail
-                            ? "bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)]"
-                            : "bg-primary text-primary-foreground shadow-[0_4px_14px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90"
-                        }`}
+                        className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors"
                       >
                         <Mail className="h-3.5 w-3.5" />
-                        <span>Open Mail / Gmail App</span>
+                        <span>Open Mail App</span>
                       </a>
+
                       <a
                         href={gmailUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors"
                       >
-                        <span>Gmail Web</span>
+                        <span>Gmail Compose</span>
                       </a>
-                      <button
-                        type="button"
-                        disabled={isResending}
-                        onClick={() => handleResendServerEmail(latestOrder.orderId)}
-                        className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors cursor-pointer disabled:opacity-60"
-                      >
-                        <RefreshCw className={`h-3.5 w-3.5 ${isResending ? "animate-spin" : ""}`} />
-                        <span>{isResending ? "Dispatching..." : "Resend via Server"}</span>
-                      </button>
+
                       {playableAttachments.length > 0 && (
                         <button
                           type="button"
@@ -2276,19 +2332,14 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                             </span>
                             <button
                               type="button"
-                              disabled={resendingOrderId === order.orderId}
-                              onClick={() => handleResendServerEmail(order.orderId)}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline cursor-pointer disabled:opacity-60"
+                              onClick={() => openCustomerGmailConfirm(order)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline cursor-pointer"
                             >
-                              <RefreshCw
-                                className={`h-3 w-3 ${
-                                  resendingOrderId === order.orderId ? "animate-spin" : ""
-                                }`}
-                              />
+                              <Paperclip className="h-3 w-3" />
                               <span>
-                                {resendingOrderId === order.orderId
-                                  ? "Sending..."
-                                  : "Resend via Server"}
+                                {(recentLocalFiles[order.orderId]?.length ?? 0) > 0
+                                  ? "Send via Gmail + Video"
+                                  : "Send via Gmail"}
                               </span>
                             </button>
                             <a
@@ -2298,7 +2349,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                               className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-950 dark:text-[#a1a1aa] dark:hover:text-white hover:underline"
                             >
                               <Mail className="h-3 w-3" />
-                              <span>Gmail</span>
+                              <span>Gmail Web</span>
                             </a>
                           </div>
 
@@ -2326,6 +2377,160 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Mandatory User Confirmation Dialog for Customer-Side Gmail + Drive Dispatch */}
+      {gmailConfirmState && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="gmail-forward-dialog-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 dark:bg-black/65 backdrop-blur-md p-4"
+          onClick={() => {
+            if (!gmailSendingStage) setGmailConfirmState(null);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-[24px] bg-white/[0.9] dark:bg-[rgba(20,22,28,0.88)] backdrop-blur-[44px] backdrop-saturate-[180%] text-slate-900 dark:text-[#f5f5f7] p-6 sm:p-7 shadow-[0_24px_60px_-16px_rgba(15,23,42,0.22),inset_0_0.5px_0_rgba(255,255,255,0.98),inset_0_0_0_0.5px_rgba(15,23,42,0.08)] dark:shadow-[0_28px_70px_-16px_rgba(0,0,0,0.78),inset_0_0.5px_0_rgba(255,255,255,0.16),inset_0_0_0_0.5px_rgba(255,255,255,0.08)] space-y-4"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="h-10 w-10 rounded-xl bg-primary/15 flex items-center justify-center shrink-0">
+                  <Mail className="h-5 w-5 text-primary" />
+                </div>
+                <div>
+                  <h2
+                    id="gmail-forward-dialog-title"
+                    className="font-display text-lg font-semibold text-slate-900 dark:text-[#f5f5f7]"
+                  >
+                    Confirm Gmail Order Dispatch
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-[#a1a1aa]">
+                    Sends directly from your Gmail to{" "}
+                    <span className="font-mono text-slate-900 dark:text-[#f5f5f7]">
+                      {FORWARD_EMAIL}
+                    </span>
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={Boolean(gmailSendingStage)}
+                onClick={() => setGmailConfirmState(null)}
+                aria-label="Cancel Gmail dispatch"
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-900/[0.05] hover:bg-slate-900/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-600 dark:text-[#a1a1aa] cursor-pointer disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-slate-900/[0.045] dark:bg-white/[0.05] p-4 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-slate-600 dark:text-[#a1a1aa]">Order ID</span>
+                <span className="font-mono font-bold text-primary">
+                  {gmailConfirmState.order.orderId}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-slate-600 dark:text-[#a1a1aa]">Recipient</span>
+                <span className="font-mono font-medium text-slate-900 dark:text-[#f5f5f7]">
+                  {FORWARD_EMAIL}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-slate-600 dark:text-[#a1a1aa]">Task Title</span>
+                <span className="font-medium text-slate-900 dark:text-[#f5f5f7] truncate max-w-[260px]">
+                  {gmailConfirmState.order.taskTitle}
+                </span>
+              </div>
+              <div className="pt-1 border-t border-slate-900/[0.07] dark:border-white/[0.08] space-y-1">
+                <p className="text-slate-600 dark:text-[#a1a1aa] font-medium">
+                  Full Editing Query
+                </p>
+                <p className="text-slate-800 dark:text-[#e5e5ea] whitespace-pre-wrap max-h-24 overflow-y-auto leading-relaxed">
+                  {gmailConfirmState.order.instructions}
+                </p>
+              </div>
+              <div className="pt-1 border-t border-slate-900/[0.07] dark:border-white/[0.08] space-y-1.5">
+                <p className="text-slate-600 dark:text-[#a1a1aa] font-medium">
+                  Attached Media ({gmailConfirmState.files.length} file
+                  {gmailConfirmState.files.length === 1 ? "" : "s"})
+                </p>
+                {gmailConfirmState.files.length > 0 ? (
+                  <>
+                    <ul className="space-y-1 max-h-28 overflow-y-auto">
+                      {gmailConfirmState.files.map((file, idx) => (
+                        <li
+                          key={`${file.name}-${file.size}-${idx}`}
+                          className="flex items-center justify-between gap-2 font-mono text-[11px] text-slate-800 dark:text-[#f5f5f7]"
+                        >
+                          <span className="truncate">{file.name}</span>
+                          <span className="text-slate-500 dark:text-[#a1a1aa] shrink-0">
+                            {formatBytes(file.size)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="text-[11px] text-slate-600 dark:text-[#a1a1aa]">
+                      {gmailConfirmState.files.reduce((sum, f) => sum + f.size, 0) <=
+                      GMAIL_DIRECT_ATTACHMENT_LIMIT_BYTES
+                        ? "Files up to 18 MB attach directly inside your Gmail message."
+                        : "Larger videos (>18 MB) upload to your Google Drive, grant read access to podderrudra969@gmail.com, and link inside the email."}
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-slate-600 dark:text-[#a1a1aa]">
+                    Sends your Order ID, full editing query, and any saved media links.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {gmailSendingStage && (
+              <div
+                role="status"
+                className="rounded-xl bg-primary/10 dark:bg-primary/15 px-3.5 py-2.5 text-xs font-medium text-primary"
+              >
+                {gmailSendingStage}
+              </div>
+            )}
+
+            {gmailSendError && (
+              <p
+                role="alert"
+                className="rounded-xl bg-red-500/10 dark:bg-red-500/15 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:text-red-300"
+              >
+                {gmailSendError}
+              </p>
+            )}
+
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={Boolean(gmailSendingStage)}
+                onClick={() => setGmailConfirmState(null)}
+                className="rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-800 dark:text-[#e5e5ea] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(gmailSendingStage)}
+                onClick={handleConfirmCustomerGmailSend}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-xs font-semibold text-primary-foreground shadow-[0_6px_18px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <Send className="h-3.5 w-3.5" />
+                <span>
+                  {gmailSendingStage
+                    ? "Sending..."
+                    : "Confirm & Send via Gmail"}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 };
