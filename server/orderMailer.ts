@@ -45,15 +45,20 @@ function isAllowedWebhookUrl(rawUrl: string): boolean {
 function buildOrderEmailContent(order: CustomerOrder, baseUrl: string) {
   const attachments = Array.isArray(order.attachments) ? order.attachments : [];
   const assetTextLines = attachments
-    .map(
-      (a, idx) =>
-        `${idx + 1}. ${a.name} (${a.type.toUpperCase()}, ${a.resolution}) — ${baseUrl}${a.url}`
-    )
+    .map((a, idx) => {
+      const streamUrl = a.url.startsWith("http") ? a.url : `${baseUrl}${a.url}`;
+      const joinChar = streamUrl.includes("?") ? "&" : "?";
+      const downloadUrl = `${streamUrl}${joinChar}download=1&filename=${encodeURIComponent(
+        a.name
+      )}`;
+      return `${idx + 1}. ${a.name} (${a.type.toUpperCase()}, ${a.resolution})\n   Stream: ${streamUrl}\n   Direct Download: ${downloadUrl}`;
+    })
     .join("\n");
 
   const text = [
     `New RUDRA EDITS Customer Order`,
     `====================================`,
+    `Forward To: ${SUPPORT_FORWARD_EMAIL}`,
     `Order ID: ${order.orderId}`,
     `Customer Name: ${order.customerName}`,
     `Customer Email: ${order.customerEmail}`,
@@ -62,7 +67,7 @@ function buildOrderEmailContent(order: CustomerOrder, baseUrl: string) {
     `Delivery Format: ${order.deliveryFormat}`,
     `Submitted At: ${order.createdAt}`,
     ``,
-    `Project Brief & Instructions:`,
+    `Full Editing Query & Instructions:`,
     order.instructions,
     ``,
     `Uploaded Videos / Photos (${attachments.length}):`,
@@ -72,10 +77,14 @@ function buildOrderEmailContent(order: CustomerOrder, baseUrl: string) {
   const assetHtmlRows =
     attachments.length > 0
       ? attachments
-          .map(
-            (a) =>
-              `<li style="margin-bottom:6px;"><strong>${escapeHtml(a.name)}</strong> (${escapeHtml(a.type)} · ${escapeHtml(a.resolution)}) — <a href="${escapeHtml(baseUrl + a.url)}">Download / Stream Asset</a></li>`
-          )
+          .map((a) => {
+            const streamUrl = a.url.startsWith("http") ? a.url : `${baseUrl}${a.url}`;
+            const joinChar = streamUrl.includes("?") ? "&" : "?";
+            const downloadUrl = `${streamUrl}${joinChar}download=1&filename=${encodeURIComponent(
+              a.name
+            )}`;
+            return `<li style="margin-bottom:8px;"><strong>${escapeHtml(a.name)}</strong> (${escapeHtml(a.type)} · ${escapeHtml(a.resolution)})<br/><a href="${escapeHtml(downloadUrl)}">Download File</a> · <a href="${escapeHtml(streamUrl)}">Stream Preview</a></li>`;
+          })
           .join("")
       : "<li>No media files attached.</li>";
 
@@ -90,7 +99,7 @@ function buildOrderEmailContent(order: CustomerOrder, baseUrl: string) {
         <tr><td style="padding: 8px 0; border-bottom: 1px solid #e4e4e7; color: #71717a;">Delivery Format</td><td style="padding: 8px 0; border-bottom: 1px solid #e4e4e7;">${escapeHtml(order.deliveryFormat)}</td></tr>
       </table>
       <div style="background: #f4f4f5; border-radius: 8px; padding: 14px; margin-bottom: 20px;">
-        <p style="margin: 0 0 6px; font-size: 12px; font-weight: 600; color: #52525b;">Project Instructions</p>
+        <p style="margin: 0 0 6px; font-size: 12px; font-weight: 600; color: #52525b;">Full Editing Query &amp; Instructions</p>
         <p style="margin: 0; font-size: 14px; line-height: 1.5; white-space: pre-wrap;">${escapeHtml(order.instructions)}</p>
       </div>
       <p style="margin: 0 0 8px; font-size: 13px; font-weight: 600;">Attached Media (${attachments.length})</p>
@@ -105,6 +114,43 @@ function buildOrderEmailContent(order: CustomerOrder, baseUrl: string) {
   };
 }
 
+function collectDiskAttachments(
+  order: CustomerOrder,
+  resolvedUploadDir: string,
+  maxTotalBytes = 20 * 1024 * 1024
+): { filename: string; path: string; size: number }[] {
+  const collected: { filename: string; path: string; size: number }[] = [];
+  const orderAttachments = Array.isArray(order.attachments) ? order.attachments : [];
+  let runningBytes = 0;
+
+  for (const asset of orderAttachments) {
+    if (!asset.url.includes("file=")) continue;
+    try {
+      const parsed = new URL(asset.url, "http://localhost");
+      const safeName = path.basename(parsed.searchParams.get("file") || "");
+      if (!safeName) continue;
+      const fullPath = path.resolve(resolvedUploadDir, safeName);
+      if (
+        fullPath.startsWith(resolvedUploadDir + path.sep) &&
+        fs.existsSync(fullPath)
+      ) {
+        const size = fs.statSync(fullPath).size;
+        if (size > 0 && runningBytes + size <= maxTotalBytes) {
+          runningBytes += size;
+          collected.push({
+            filename: asset.name,
+            path: fullPath,
+            size,
+          });
+        }
+      }
+    } catch {
+      // Skip malformed attachment path
+    }
+  }
+  return collected;
+}
+
 export async function forwardCustomerOrderEmail(
   order: CustomerOrder,
   baseUrl: string,
@@ -112,18 +158,24 @@ export async function forwardCustomerOrderEmail(
 ): Promise<DispatchResult> {
   const { subject, text, html } = buildOrderEmailContent(order, baseUrl);
   const resolvedUploadDir = path.resolve(uploadDir);
+  const diskAttachments = collectDiskAttachments(order, resolvedUploadDir);
 
   // 1. Prefer Resend HTTPS API if RESEND_API_KEY is configured
   const resendKey = process.env.RESEND_API_KEY?.trim();
   if (resendKey) {
     try {
+      const resendAttachments = diskAttachments.map((att) => ({
+        filename: att.filename,
+        content: fs.readFileSync(att.path).toString("base64"),
+      }));
+
       const res = await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${resendKey}`,
           "Content-Type": "application/json",
         },
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(12000),
         body: JSON.stringify({
           from: process.env.SMTP_FROM?.trim() || "RUDRA EDITS <onboarding@resend.dev>",
           to: [SUPPORT_FORWARD_EMAIL],
@@ -131,13 +183,14 @@ export async function forwardCustomerOrderEmail(
           subject,
           text,
           html,
+          ...(resendAttachments.length > 0 ? { attachments: resendAttachments } : {}),
         }),
       });
       if (res.ok) {
         return {
           status: "resend_sent",
           dispatchedAt: new Date().toISOString(),
-          note: `Automatically emailed to ${SUPPORT_FORWARD_EMAIL} via Resend API.`,
+          note: `Automatically emailed Order ${order.orderId} to ${SUPPORT_FORWARD_EMAIL} via Resend API.`,
         };
       }
       console.error("Resend API error:", res.status, await res.text());
@@ -146,13 +199,17 @@ export async function forwardCustomerOrderEmail(
     }
   }
 
-  // 2. Fallback to Nodemailer SMTP if SMTP_HOST + SMTP_USER + SMTP_PASS are configured
-  const smtpHost = process.env.SMTP_HOST?.trim();
+  // 2. Fallback to Nodemailer SMTP if SMTP_USER + SMTP_PASS are configured (defaults to Gmail SMTP for @gmail.com)
   const smtpUser = process.env.SMTP_USER?.trim();
   const smtpPass = process.env.SMTP_PASS?.trim();
+  const smtpHost =
+    process.env.SMTP_HOST?.trim() ||
+    (smtpUser && smtpUser.toLowerCase().endsWith("@gmail.com")
+      ? "smtp.gmail.com"
+      : "");
   if (smtpHost && smtpUser && smtpPass) {
     try {
-      const port = Number(process.env.SMTP_PORT || 587);
+      const port = Number(process.env.SMTP_PORT || 465);
       const transporter = nodemailer.createTransport({
         host: smtpHost,
         port,
@@ -160,28 +217,8 @@ export async function forwardCustomerOrderEmail(
         auth: { user: smtpUser, pass: smtpPass },
         connectionTimeout: 6000,
         greetingTimeout: 6000,
-        socketTimeout: 8000,
+        socketTimeout: 12000,
       });
-
-      const emailAttachments: { filename: string; path: string }[] = [];
-      const orderAttachments = Array.isArray(order.attachments) ? order.attachments : [];
-      for (const asset of orderAttachments) {
-        if (!asset.url.includes("file=")) continue;
-        const parsed = new URL(asset.url, "http://localhost");
-        const safeName = path.basename(parsed.searchParams.get("file") || "");
-        if (!safeName) continue;
-        const fullPath = path.resolve(resolvedUploadDir, safeName);
-        if (
-          fullPath.startsWith(resolvedUploadDir + path.sep) &&
-          fs.existsSync(fullPath) &&
-          fs.statSync(fullPath).size <= 20 * 1024 * 1024
-        ) {
-          emailAttachments.push({
-            filename: asset.name,
-            path: fullPath,
-          });
-        }
-      }
 
       await transporter.sendMail({
         from: process.env.SMTP_FROM?.trim() || smtpUser,
@@ -190,13 +227,16 @@ export async function forwardCustomerOrderEmail(
         subject,
         text,
         html,
-        attachments: emailAttachments,
+        attachments: diskAttachments.map((att) => ({
+          filename: att.filename,
+          path: att.path,
+        })),
       });
 
       return {
         status: "smtp_sent",
         dispatchedAt: new Date().toISOString(),
-        note: `Automatically emailed to ${SUPPORT_FORWARD_EMAIL} via SMTP.`,
+        note: `Automatically emailed Order ${order.orderId} to ${SUPPORT_FORWARD_EMAIL} via SMTP.`,
       };
     } catch (err) {
       console.error("SMTP dispatch failed:", err);
@@ -228,7 +268,7 @@ export async function forwardCustomerOrderEmail(
         return {
           status: "webhook_sent",
           dispatchedAt: new Date().toISOString(),
-          note: `Automatically forwarded to ${SUPPORT_FORWARD_EMAIL} via order webhook.`,
+          note: `Automatically forwarded Order ${order.orderId} to ${SUPPORT_FORWARD_EMAIL} via order webhook.`,
         };
       }
     } catch (err) {
@@ -238,6 +278,6 @@ export async function forwardCustomerOrderEmail(
 
   return {
     status: "queued_for_mail_client",
-    note: `Order saved with ID ${order.orderId}. Configure SMTP_USER/SMTP_PASS or RESEND_API_KEY in Secrets for unattended auto-emailing, or forward immediately via Gmail below.`,
+    note: `Order ${order.orderId} ready to forward to ${SUPPORT_FORWARD_EMAIL}. Add SMTP_USER + SMTP_PASS (Gmail App Password) or RESEND_API_KEY in Secrets for automatic background emailing.`,
   };
 }

@@ -316,6 +316,7 @@ function buildMailPayload(order: CustomerOrder) {
   const subject = `[Order ${order.orderId}] ${order.taskTitle} — ${order.customerName}`;
   const body = [
     `RUDRA EDITS — Customer Editing Order`,
+    `Forward To: ${FORWARD_EMAIL}`,
     `Order ID: ${order.orderId}`,
     `Task Title: ${order.taskTitle}`,
     `Customer Name: ${order.customerName}`,
@@ -914,6 +915,12 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
     const triggerMailAppRedirect = async (order: CustomerOrder) => {
       const { subject, body, mailtoUrl } = buildMailPayload(order);
+      const hasHostedMediaUrls = order.attachments.some(
+        (a) =>
+          Boolean(a.url) &&
+          !a.url.startsWith("blob:") &&
+          !a.url.startsWith("data:")
+      );
       const canShareWithFiles =
         submittedFiles.length > 0 &&
         typeof navigator !== "undefined" &&
@@ -921,7 +928,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         typeof navigator.canShare === "function" &&
         navigator.canShare({ files: submittedFiles });
 
-      if (canShareWithFiles) {
+      if (!hasHostedMediaUrls && canShareWithFiles) {
         try {
           await navigator.share({
             files: submittedFiles,
@@ -932,13 +939,13 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
           return;
         } catch (shareErr) {
           if (shareErr instanceof Error && shareErr.name === "AbortError") {
+            launchMailtoApp(mailtoUrl);
             setGmailRedirectBanner({
               orderId: order.orderId,
               phase: "needs_file_tap",
             });
             return;
           }
-          // Transient user activation may have expired during large upload — fall back to mailto + one-tap file share button
           launchMailtoApp(mailtoUrl);
           setGmailRedirectBanner({
             orderId: order.orderId,
@@ -949,7 +956,10 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       }
 
       launchMailtoApp(mailtoUrl);
-      setGmailRedirectBanner({ orderId: order.orderId, phase: "opened" });
+      setGmailRedirectBanner({
+        orderId: order.orderId,
+        phase: hasHostedMediaUrls && canShareWithFiles ? "needs_file_tap" : "opened",
+      });
     };
 
     const finalizeCreatedOrder = async (
