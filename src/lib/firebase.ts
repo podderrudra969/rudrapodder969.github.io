@@ -58,12 +58,11 @@ export const WORKSPACE_SCOPES = [
   "https://www.googleapis.com/auth/drive.file",
 ] as const;
 
+// Primary login uses basic identity scopes so any customer can sign in immediately
+// without triggering Google Workspace test-user 403 blocks.
 const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope("email");
 googleProvider.addScope("profile");
-for (const scope of WORKSPACE_SCOPES) {
-  googleProvider.addScope(scope);
-}
 googleProvider.setCustomParameters({ prompt: "select_account" });
 
 // Strictly in-memory OAuth access token cache (never stored in localStorage/sessionStorage)

@@ -2505,7 +2505,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
               </p>
             )}
 
-            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-1">
+            <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap sm:justify-end gap-2.5 pt-1">
               <button
                 type="button"
                 disabled={Boolean(gmailSendingStage)}
@@ -2514,6 +2514,45 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
               >
                 Cancel
               </button>
+              {gmailConfirmState.files.length > 0 &&
+                typeof navigator !== "undefined" &&
+                typeof navigator.share === "function" &&
+                typeof navigator.canShare === "function" &&
+                navigator.canShare({ files: gmailConfirmState.files }) && (
+                  <button
+                    type="button"
+                    disabled={Boolean(gmailSendingStage)}
+                    onClick={() => {
+                      const targetOrder = gmailConfirmState.order;
+                      const targetFiles = gmailConfirmState.files;
+                      const { subject, body, mailtoUrl } = buildMailPayload(targetOrder);
+                      void navigator
+                        .share({
+                          files: targetFiles,
+                          title: subject,
+                          text: body,
+                        })
+                        .then(() => {
+                          setGmailConfirmState(null);
+                          setGmailRedirectBanner({
+                            orderId: targetOrder.orderId,
+                            phase: "shared",
+                          });
+                        })
+                        .catch((err) => {
+                          if (err instanceof Error && err.name === "AbortError") {
+                            return;
+                          }
+                          hiddenMailtoLinkRef.current?.setAttribute("href", mailtoUrl);
+                          hiddenMailtoLinkRef.current?.click();
+                        });
+                    }}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-100 px-4 py-2.5 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <Paperclip className="h-3.5 w-3.5" />
+                    <span>Share Video to Gmail App</span>
+                  </button>
+                )}
               <button
                 type="button"
                 disabled={Boolean(gmailSendingStage)}
