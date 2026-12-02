@@ -264,19 +264,20 @@ function loadDatabase(): PersistedDatabase {
       if (parsed && Array.isArray(parsed.assets) && parsed.rooms) {
         const parsedOrders = Array.isArray(parsed.orders) ? parsed.orders : [];
         const rawStats = parsed.orderStats;
+        const pendingOrders = parsedOrders.filter((o) => o.status !== "Completed").length;
+        const storedCompleted =
+          typeof rawStats?.completedOrders === "number" &&
+          Number.isFinite(rawStats.completedOrders)
+            ? Math.max(0, Math.floor(rawStats.completedOrders))
+            : 0;
         const totalOrders = Math.max(
           parsedOrders.length,
+          storedCompleted + pendingOrders,
           typeof rawStats?.totalOrders === "number" && Number.isFinite(rawStats.totalOrders)
             ? Math.max(0, Math.floor(rawStats.totalOrders))
             : 0
         );
-        const completedOrders = Math.max(
-          parsedOrders.filter((o) => o.status === "Completed").length,
-          typeof rawStats?.completedOrders === "number" &&
-            Number.isFinite(rawStats.completedOrders)
-            ? Math.max(0, Math.floor(rawStats.completedOrders))
-            : 0
-        );
+        const completedOrders = Math.max(0, totalOrders - pendingOrders);
         return {
           ...parsed,
           orders: parsedOrders,
@@ -317,6 +318,18 @@ function saveDatabase() {
   } catch (err) {
     console.error("Failed to persist studio state:", err);
   }
+}
+
+function getNormalizedOrderStats(minTotalFloor = 0): PersistedOrderStats {
+  const pendingOrders = db.orders.filter((o) => o.status !== "Completed").length;
+  const totalOrders = Math.max(
+    minTotalFloor,
+    db.orders.length,
+    db.orderStats?.totalOrders ?? 0
+  );
+  const completedOrders = Math.max(0, totalOrders - pendingOrders);
+  db.orderStats = { totalOrders, completedOrders };
+  return db.orderStats;
 }
 
 function getOrCreateRoom(roomId: string) {
@@ -668,10 +681,7 @@ async function startServer() {
 
   // List customer orders + persistent order counts
   app.get("/api/orders", (_req, res) => {
-    const orderStats = {
-      totalOrders: Math.max(db.orderStats?.totalOrders ?? 0, db.orders.length),
-      completedOrders: db.orderStats?.completedOrders ?? 0,
-    };
+    const orderStats = getNormalizedOrderStats();
     res.json({ orders: db.orders, orderStats });
   });
 
@@ -912,10 +922,7 @@ async function startServer() {
       };
 
       db.orders.unshift(order);
-      db.orderStats = {
-        totalOrders: Math.max(db.orderStats?.totalOrders ?? 0, db.orders.length - 1) + 1,
-        completedOrders: db.orderStats?.completedOrders ?? 0,
-      };
+      getNormalizedOrderStats((db.orderStats?.totalOrders ?? 0) + 1);
       saveDatabase();
 
       res.status(201).json({ order, orderStats: db.orderStats });
@@ -964,14 +971,8 @@ async function startServer() {
       res.status(400).json({ error: "Invalid order status." });
       return;
     }
-    const prevStatus = order.status;
     order.status = nextStatus;
-    if (prevStatus !== "Completed" && nextStatus === "Completed") {
-      db.orderStats = {
-        totalOrders: Math.max(db.orderStats?.totalOrders ?? 0, db.orders.length),
-        completedOrders: (db.orderStats?.completedOrders ?? 0) + 1,
-      };
-    }
+    getNormalizedOrderStats();
     saveDatabase();
     res.json({ order, orderStats: db.orderStats });
   });
@@ -1012,10 +1013,7 @@ async function startServer() {
       }
     }
 
-    db.orderStats = {
-      totalOrders: Math.max(db.orderStats?.totalOrders ?? 0, db.orders.length + 1),
-      completedOrders: db.orderStats?.completedOrders ?? 0,
-    };
+    getNormalizedOrderStats(Math.max(db.orderStats?.totalOrders ?? 0, db.orders.length + 1));
 
     saveDatabase();
     res.json({ deleted: true, orderId: removed.orderId, orderStats: db.orderStats });

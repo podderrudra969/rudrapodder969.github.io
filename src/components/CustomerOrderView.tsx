@@ -11,6 +11,7 @@ import {
   deleteOrderFromFirestore,
   getOrderByIdFromFirestore,
   recordCompletedOrderInFirestoreStats,
+  recordNewOrderInFirestoreStats,
   subscribeToOrdersInFirestore,
   subscribeToOrderStatsInFirestore,
   updateOrderStatusInFirestore,
@@ -20,10 +21,11 @@ import { downloadStudioMedia } from "../lib/download";
 import { formatBytes } from "../lib/timecode";
 import { LiquidGlassSurface } from "@/components/ui/liquid-glass-surface";
 import {
+  ArrowUpRight,
   Check,
+  ChevronRight,
   Copy,
   Download,
-  ExternalLink,
   Film,
   Image as ImageIcon,
   Instagram,
@@ -915,6 +917,17 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
           completedOrders: orderStats.completedOrders,
         });
       }
+      if (currentUserUid) {
+        void recordNewOrderInFirestoreStats(
+          Math.max(orderStats.totalOrders, orders.length) + 1
+        )
+          .then((stats) => {
+            if (stats) mergeOrderStats(stats);
+          })
+          .catch((fsErr) => {
+            console.warn("Could not record new order in Firestore stats:", fsErr);
+          });
+      }
       if (submittedFiles.length > 0) {
         setRecentLocalFiles((prev) => ({
           ...prev,
@@ -1377,6 +1390,16 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     "/src/assets/images/hero_color_suite_1795585783818.jpg"
   );
 
+  const queuedCount = orders.filter((o) => o.status === "Queued").length;
+  const inProgressCount = orders.filter((o) => o.status === "In Progress").length;
+  const pendingCount = queuedCount + inProgressCount;
+  const totalOrdersCount = Math.max(
+    orderStats.totalOrders,
+    orders.length,
+    orderStats.completedOrders + pendingCount
+  );
+  const completedOrdersCount = Math.max(0, totalOrdersCount - pendingCount);
+
   return (
     <main className="relative isolate overflow-x-clip min-h-[calc(100vh-3.5rem)] bg-[#e9eff6] dark:bg-[#05070a] text-slate-900 dark:text-[#f5f5f7] transition-colors duration-200">
       {/* Diffused studio backdrop for dual-theme iOS liquid glass refraction */}
@@ -1421,10 +1444,10 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
               <div>
                 <p className="text-xs text-slate-600 dark:text-[#a1a1aa]">Total Orders</p>
                 <p className="font-mono text-lg font-semibold tabular-nums mt-0.5 text-slate-900 dark:text-[#f5f5f7]">
-                  {Math.max(orderStats.totalOrders, orders.length)}
+                  {totalOrdersCount}
                 </p>
                 <p className="font-mono text-[11px] text-slate-500 dark:text-[#8e8e93] tabular-nums">
-                  {orders.length} active · {orderStats.completedOrders} completed
+                  {pendingCount} active · {completedOrdersCount} completed
                 </p>
               </div>
             </div>
@@ -1451,8 +1474,12 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                 {(["All", "Queued", "In Progress", "Completed"] as const).map((tab) => {
                   const count =
                     tab === "All"
-                      ? orders.length
-                      : orders.filter((o) => o.status === tab).length;
+                      ? totalOrdersCount
+                      : tab === "Completed"
+                        ? completedOrdersCount
+                        : tab === "Queued"
+                          ? queuedCount
+                          : inProgressCount;
                   const active = adminStatusFilter === tab;
                   return (
                     <button
@@ -1497,10 +1524,14 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                 return (
                   <div className="rounded-2xl border border-dashed border-slate-900/[0.14] dark:border-white/[0.12] bg-slate-900/[0.025] dark:bg-white/[0.02] p-8 text-center">
                     <p className="text-sm font-medium text-slate-900 dark:text-[#f5f5f7]">
-                      No consumer orders in this view
+                      {adminStatusFilter === "Completed" && completedOrdersCount > 0
+                        ? `${completedOrdersCount} completed ${completedOrdersCount === 1 ? "order" : "orders"} recorded`
+                        : "No consumer orders in this view"}
                     </p>
                     <p className="text-xs text-slate-600 dark:text-[#a1a1aa] mt-1">
-                      Incoming consumer tasks and their uploaded videos or photos will appear here automatically.
+                      {adminStatusFilter === "Completed" && completedOrdersCount > 0
+                        ? "Completed order details auto-delete after 3 seconds while preserving your order counts."
+                        : "Incoming consumer tasks and their uploaded videos or photos will appear here automatically."}
                     </p>
                   </div>
                 );
@@ -2120,11 +2151,11 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                         onClick={(e) =>
                           handleChannelOptionClick(e, latestOrder, "instagram")
                         }
-                        className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#E1306C] to-[#C13584] px-4 py-2.5 text-xs font-semibold text-white shadow-[0_4px_14px_-4px_rgba(225,48,108,0.5)] hover:opacity-95 transition-opacity"
+                        className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.055] hover:bg-slate-900/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-3.5 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.88),inset_0_0_0_0.5px_rgba(15,23,42,0.08)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.12),inset_0_0_0_0.5px_rgba(255,255,255,0.08)] transition-colors"
                       >
-                        <Instagram className="h-3.5 w-3.5" />
-                        <span>1. Instagram (@rudra_podder_)</span>
-                        <ExternalLink className="h-3 w-3 opacity-80" />
+                        <Instagram className="h-3.5 w-3.5 text-[#be185d] dark:text-rose-300" />
+                        <span>Instagram · @rudra_podder_</span>
+                        <ArrowUpRight className="h-3.5 w-3.5 text-slate-400 dark:text-[#8e8e93]" />
                       </a>
 
                       <a
@@ -2134,11 +2165,17 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                         onClick={(e) =>
                           handleChannelOptionClick(e, latestOrder, "telegram")
                         }
-                        className="inline-flex items-center gap-2 rounded-xl bg-[#229ED9] px-4 py-2.5 text-xs font-semibold text-white shadow-[0_4px_14px_-4px_rgba(34,158,217,0.5)] hover:bg-[#1d8ec4] transition-colors"
+                        className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.055] hover:bg-slate-900/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-3.5 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.88),inset_0_0_0_0.5px_rgba(15,23,42,0.08)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.12),inset_0_0_0_0.5px_rgba(255,255,255,0.08)] transition-colors"
                       >
-                        <Send className="h-3.5 w-3.5" />
-                        <span>2. Telegram (@tech_rudra_07)</span>
-                        <ExternalLink className="h-3 w-3 opacity-80" />
+                        <svg
+                          viewBox="0 0 24 24"
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5 fill-current text-[#0369a1] dark:text-sky-300 shrink-0"
+                        >
+                          <path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z" />
+                        </svg>
+                        <span>Telegram · @tech_rudra_07</span>
+                        <ArrowUpRight className="h-3.5 w-3.5 text-slate-400 dark:text-[#8e8e93]" />
                       </a>
 
                       <button
@@ -2434,7 +2471,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         </div>
       </div>
 
-      {/* 2-Option Order Forwarding Popup Menu (1st Instagram · 2nd Telegram) */}
+      {/* iOS Liquid Glass Order Dispatch Sheet (Instagram · Telegram) */}
       {channelPopupOrder && (() => {
         const { instagramUrl, telegramUrl } =
           buildSocialOrderPayload(channelPopupOrder);
@@ -2451,274 +2488,295 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
             role="dialog"
             aria-modal="true"
             aria-labelledby="order-channel-popup-title"
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-black/70 backdrop-blur-md p-4"
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/35 dark:bg-black/65 backdrop-blur-md p-2 sm:p-5"
             onClick={() => setChannelPopupOrder(null)}
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-lg rounded-[26px] bg-white/[0.94] dark:bg-[rgba(20,22,28,0.92)] backdrop-blur-[44px] backdrop-saturate-[180%] text-slate-900 dark:text-[#f5f5f7] p-6 sm:p-7 shadow-[0_24px_60px_-16px_rgba(15,23,42,0.28),inset_0_0.5px_0_rgba(255,255,255,0.98),inset_0_0_0_0.5px_rgba(15,23,42,0.08)] dark:shadow-[0_28px_70px_-16px_rgba(0,0,0,0.82),inset_0_0.5px_0_rgba(255,255,255,0.16),inset_0_0_0_0.5px_rgba(255,255,255,0.08)] space-y-5"
+              className="relative w-full max-w-[460px] max-h-[92dvh] overflow-y-auto [transform:translate3d(0,0,0)] rounded-[28px] bg-white/[0.82] dark:bg-[rgba(22,23,28,0.78)] backdrop-blur-[48px] backdrop-saturate-[190%] text-slate-900 dark:text-[#f5f5f7] shadow-[0_32px_80px_-20px_rgba(15,23,42,0.28),0_4px_18px_-4px_rgba(15,23,42,0.12),inset_0_1px_0_rgba(255,255,255,0.96),inset_0_0_0_0.5px_rgba(15,23,42,0.1)] dark:shadow-[0_36px_90px_-18px_rgba(0,0,0,0.84),0_6px_20px_-4px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.18),inset_0_0_0_0.5px_rgba(255,255,255,0.1)]"
             >
-              <div className="flex items-start justify-between gap-4">
-                <div className="flex items-center gap-3">
-                  <div className="h-10 w-10 rounded-xl bg-emerald-500/15 flex items-center justify-center shrink-0">
-                    <Check className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
-                  </div>
-                  <div>
-                    <h2
-                      id="order-channel-popup-title"
-                      className="font-display text-lg font-semibold text-slate-900 dark:text-[#f5f5f7]"
-                    >
-                      Order Confirmed · Choose App to Send
-                    </h2>
-                    <p className="text-xs text-slate-600 dark:text-[#a1a1aa]">
-                      Select Instagram or Telegram to redirect with your Order ID, video file, and full query.
-                    </p>
-                  </div>
+              {/* Subtle colorless top optical refraction highlight */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 top-0 h-24 rounded-t-[28px] bg-gradient-to-b from-white/[0.45] to-transparent dark:from-white/[0.06] dark:to-transparent"
+              />
+
+              {/* Top Brand Header: Website Logo + Name */}
+              <div className="relative flex items-center justify-between gap-3 px-5 sm:px-6 pt-4 pb-3.5 border-b border-slate-900/[0.08] dark:border-white/[0.08]">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src={staticUrl("/assets/aistudio/IMG-20260708-WA0000_78ffaa86.jpg")}
+                    alt="RUDRA EDITS"
+                    referrerPolicy="no-referrer"
+                    className="h-7 w-7 rounded-full object-cover shrink-0 ring-1 ring-slate-900/10 dark:ring-white/15"
+                  />
+                  <span className="font-display text-[15px] font-semibold tracking-tight text-slate-950 dark:text-[#f5f5f7] truncate">
+                    RUDRA EDITS
+                  </span>
                 </div>
 
                 <button
                   type="button"
                   onClick={() => setChannelPopupOrder(null)}
                   aria-label="Close channel popup"
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-900/[0.05] hover:bg-slate-900/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-600 dark:text-[#a1a1aa] cursor-pointer"
+                  className="flex h-9 w-9 min-h-[40px] min-w-[40px] items-center justify-center rounded-full bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.09] dark:hover:bg-white/[0.16] text-slate-600 hover:text-slate-950 dark:text-[#a1a1aa] dark:hover:text-white shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.14)] transition-colors cursor-pointer shrink-0"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
-              {/* Order ID + Full Query + Video Preview */}
-              <div className="rounded-2xl bg-slate-900/[0.045] dark:bg-white/[0.05] p-4 space-y-3 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-slate-600 dark:text-[#a1a1aa]">Order ID</span>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-sm font-bold text-primary">
-                      {channelPopupOrder.orderId}
-                    </span>
+              <div className="relative px-5 sm:px-6 py-5 space-y-4">
+                {/* Concise Sheet Title */}
+                <div className="space-y-1">
+                  <h2
+                    id="order-channel-popup-title"
+                    className="font-display text-xl font-semibold tracking-tight text-balance text-slate-950 dark:text-[#f5f5f7]"
+                  >
+                    Send Order Brief
+                  </h2>
+                  <p className="text-[13px] text-slate-600 dark:text-[#a1a1aa] leading-snug">
+                    Select Instagram or Telegram to forward your Order ID, query, and attached media.
+                  </p>
+                </div>
+
+                {/* Grouped Inset Summary Rows */}
+                <div className="rounded-2xl bg-slate-900/[0.035] dark:bg-white/[0.045] border border-slate-900/[0.07] dark:border-white/[0.08] divide-y divide-slate-900/[0.07] dark:divide-white/[0.08] text-xs">
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                    <div className="min-w-0">
+                      <p className="text-[11px] text-slate-500 dark:text-[#8e8e93]">
+                        Order ID
+                      </p>
+                      <p className="font-mono text-[13px] font-semibold tabular-nums text-slate-950 dark:text-[#f5f5f7] mt-0.5">
+                        {channelPopupOrder.orderId}
+                      </p>
+                    </div>
                     <button
                       type="button"
                       onClick={() => handleCopyOrderId(channelPopupOrder.orderId)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-white/80 hover:bg-white dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-2 py-1 text-[11px] font-medium text-slate-800 dark:text-[#f5f5f7] cursor-pointer"
+                      className="inline-flex items-center gap-1.5 min-h-[34px] rounded-lg bg-white/80 hover:bg-white dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-2.5 py-1.5 text-[11px] font-medium text-slate-800 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.9),0_1px_2px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors cursor-pointer shrink-0"
                     >
                       {copiedOrderId === channelPopupOrder.orderId ? (
                         <>
-                          <Check className="h-3 w-3 text-emerald-500" />
+                          <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
                           <span>Copied</span>
                         </>
                       ) : (
                         <>
                           <Copy className="h-3 w-3" />
-                          <span>Copy</span>
+                          <span>Copy ID</span>
                         </>
                       )}
                     </button>
                   </div>
-                </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-slate-600 dark:text-[#a1a1aa]">Task Title</span>
-                  <span className="font-medium text-slate-900 dark:text-[#f5f5f7] truncate max-w-[260px]">
-                    {channelPopupOrder.taskTitle}
-                  </span>
-                </div>
+                  <div className="px-3.5 py-2.5 flex items-baseline justify-between gap-3">
+                    <span className="text-[11px] text-slate-500 dark:text-[#8e8e93] shrink-0">
+                      Task
+                    </span>
+                    <span className="font-medium text-slate-900 dark:text-[#f5f5f7] truncate text-right">
+                      {channelPopupOrder.taskTitle}
+                    </span>
+                  </div>
 
-                <div className="pt-1.5 border-t border-slate-900/[0.07] dark:border-white/[0.08] space-y-1">
-                  <p className="text-slate-600 dark:text-[#a1a1aa] font-medium">
-                    Full Editing Query
-                  </p>
-                  <p className="text-slate-800 dark:text-[#e5e5ea] whitespace-pre-wrap max-h-24 overflow-y-auto leading-relaxed">
-                    {channelPopupOrder.instructions}
-                  </p>
-                </div>
-
-                <div className="pt-1.5 border-t border-slate-900/[0.07] dark:border-white/[0.08] space-y-1.5">
-                  <p className="text-slate-600 dark:text-[#a1a1aa] font-medium">
-                    Video / Media Files ({channelPopupOrder.attachments.length})
-                  </p>
-                  {channelPopupOrder.attachments.length > 0 ? (
-                    <ul className="space-y-1 max-h-24 overflow-y-auto">
-                      {channelPopupOrder.attachments.map((att) => (
-                        <li
-                          key={att.id}
-                          className="flex items-center justify-between gap-2 font-mono text-[11px] text-slate-800 dark:text-[#f5f5f7]"
-                        >
-                          <span className="flex items-center gap-1.5 min-w-0 truncate">
-                            {att.type === "video" ? (
-                              <Film className="h-3 w-3 text-primary shrink-0" />
-                            ) : att.type === "audio" ? (
-                              <Music className="h-3 w-3 text-primary shrink-0" />
-                            ) : (
-                              <ImageIcon className="h-3 w-3 text-primary shrink-0" />
-                            )}
-                            <span className="truncate">{att.name}</span>
-                          </span>
-                          <span className="text-slate-500 dark:text-[#a1a1aa] shrink-0">
-                            {att.sizeBytes > 0 ? formatBytes(att.sizeBytes) : att.type.toUpperCase()}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="text-[11px] text-slate-600 dark:text-[#a1a1aa]">
-                      No video files attached — your Order ID and full query will be included.
+                  <div className="px-3.5 py-2.5 space-y-1">
+                    <p className="text-[11px] text-slate-500 dark:text-[#8e8e93]">
+                      Full Editing Query
                     </p>
-                  )}
-                </div>
-              </div>
-
-              {/* 2 Primary Redirect Options: 1st INSTAGRAM, 2nd Telegram */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <a
-                  href={instagramUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={(e) =>
-                    handleChannelOptionClick(e, channelPopupOrder, "instagram")
-                  }
-                  className="group flex items-center justify-between gap-3 rounded-2xl bg-gradient-to-br from-[#F58529] via-[#DD2A7B] to-[#8134AF] p-4 text-white shadow-[0_10px_26px_-8px_rgba(221,42,123,0.65)] hover:opacity-95 transition-opacity"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/20 shrink-0">
-                      <Instagram className="h-5 w-5 text-white" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-[10px] font-mono uppercase tracking-wider text-white/85">
-                        Option 01
-                      </p>
-                      <p className="font-display text-sm font-bold truncate">
-                        INSTAGRAM
-                      </p>
-                      <p className="text-[11px] text-white/85 truncate">
-                        {canShareLocalFiles
-                          ? "Attach Video + Copy Brief"
-                          : "@rudra_podder_"}
-                      </p>
-                    </div>
+                    <p className="text-[13px] text-slate-800 dark:text-[#e5e5ea] whitespace-pre-wrap max-h-20 overflow-y-auto leading-relaxed">
+                      {channelPopupOrder.instructions}
+                    </p>
                   </div>
-                  <ExternalLink className="h-4 w-4 text-white/90 shrink-0 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
-                </a>
 
-                <a
-                  href={telegramUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={(e) =>
-                    handleChannelOptionClick(e, channelPopupOrder, "telegram")
-                  }
-                  className="group flex items-center justify-between gap-3 rounded-2xl bg-gradient-to-br from-[#2AABEE] to-[#229ED9] p-4 text-white shadow-[0_10px_26px_-8px_rgba(34,158,217,0.65)] hover:opacity-95 transition-opacity"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/20 shrink-0">
-                      <Send className="h-5 w-5 text-white" />
+                  <div className="px-3.5 py-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] text-slate-500 dark:text-[#8e8e93]">
+                        Video / Media Files
+                      </span>
+                      <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-[#8e8e93]">
+                        {channelPopupOrder.attachments.length}
+                      </span>
                     </div>
-                    <div className="min-w-0">
-                      <p className="text-[10px] font-mono uppercase tracking-wider text-white/85">
-                        Option 02
+                    {channelPopupOrder.attachments.length > 0 ? (
+                      <ul className="space-y-1 max-h-20 overflow-y-auto">
+                        {channelPopupOrder.attachments.map((att) => (
+                          <li
+                            key={att.id}
+                            className="flex items-center justify-between gap-2 font-mono text-[11px] text-slate-800 dark:text-[#f5f5f7]"
+                          >
+                            <span className="flex items-center gap-1.5 min-w-0 truncate">
+                              {att.type === "video" ? (
+                                <Film className="h-3 w-3 text-slate-500 dark:text-[#a1a1aa] shrink-0" />
+                              ) : att.type === "audio" ? (
+                                <Music className="h-3 w-3 text-slate-500 dark:text-[#a1a1aa] shrink-0" />
+                              ) : (
+                                <ImageIcon className="h-3 w-3 text-slate-500 dark:text-[#a1a1aa] shrink-0" />
+                              )}
+                              <span className="truncate">{att.name}</span>
+                            </span>
+                            <span className="text-slate-500 dark:text-[#8e8e93] tabular-nums shrink-0">
+                              {att.sizeBytes > 0 ? formatBytes(att.sizeBytes) : att.type.toUpperCase()}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-[11px] text-slate-500 dark:text-[#8e8e93]">
+                        No media attached — your Order ID and query will still carry over.
                       </p>
-                      <p className="font-display text-sm font-bold truncate">
-                        Telegram
-                      </p>
-                      <p className="text-[11px] text-white/85 truncate">
-                        {canShareLocalFiles
-                          ? "Attach Video + Query"
-                          : "@tech_rudra_07"}
-                      </p>
-                    </div>
+                    )}
                   </div>
-                  <ExternalLink className="h-4 w-4 text-white/90 shrink-0 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
-                </a>
-              </div>
-
-              {channelShareFeedback && (
-                <div
-                  role="status"
-                  className="rounded-xl bg-emerald-500/12 dark:bg-emerald-500/15 px-3.5 py-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300"
-                >
-                  {channelShareFeedback}
                 </div>
-              )}
 
-              {canShareLocalFiles && (
-                <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                  <span className="text-slate-600 dark:text-[#a1a1aa]">
-                    Direct chat links:
-                  </span>
+                {/* Professional Non-AI Grouped iOS Liquid Glass Action Rows */}
+                <div className="rounded-2xl overflow-hidden bg-white/[0.65] dark:bg-white/[0.06] border border-slate-900/[0.08] dark:border-white/[0.1] divide-y divide-slate-900/[0.07] dark:divide-white/[0.08] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.95),0_8px_24px_-12px_rgba(15,23,42,0.12)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.12),0_12px_28px_-12px_rgba(0,0,0,0.45)]">
                   <a
                     href={instagramUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    onClick={() =>
-                      handleSelectChannelRedirect(channelPopupOrder, "instagram")
+                    onClick={(e) =>
+                      handleChannelOptionClick(e, channelPopupOrder, "instagram")
                     }
-                    className="inline-flex items-center gap-1 rounded-lg bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-2.5 py-1 font-medium text-[#E1306C]"
+                    className="group flex items-center justify-between gap-3.5 px-4 py-3.5 min-h-[64px] hover:bg-slate-900/[0.04] active:bg-slate-900/[0.07] dark:hover:bg-white/[0.07] dark:active:bg-white/[0.1] transition-colors"
                   >
-                    <Instagram className="h-3 w-3" />
-                    <span>Open @rudra_podder_ DM</span>
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="flex h-10 w-10 items-center justify-center rounded-[12px] bg-slate-900/[0.055] dark:bg-white/[0.09] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.9),inset_0_0_0_0.5px_rgba(15,23,42,0.08)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.15),inset_0_0_0_0.5px_rgba(255,255,255,0.08)] shrink-0">
+                        <Instagram className="h-[19px] w-[19px] text-[#be185d] dark:text-rose-300" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="font-display text-[15px] font-semibold text-slate-950 dark:text-[#f5f5f7] leading-tight">
+                          Instagram
+                        </p>
+                        <p className="text-xs text-slate-600 dark:text-[#a1a1aa] truncate mt-0.5">
+                          @rudra_podder_ · {canShareLocalFiles ? "Attach video & copy brief" : "Direct message"}
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="h-4 w-4 text-slate-400 dark:text-[#8e8e93] shrink-0 transition-transform group-hover:translate-x-0.5" />
                   </a>
+
                   <a
                     href={telegramUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    onClick={() =>
-                      handleSelectChannelRedirect(channelPopupOrder, "telegram")
+                    onClick={(e) =>
+                      handleChannelOptionClick(e, channelPopupOrder, "telegram")
                     }
-                    className="inline-flex items-center gap-1 rounded-lg bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-2.5 py-1 font-medium text-[#229ED9]"
+                    className="group flex items-center justify-between gap-3.5 px-4 py-3.5 min-h-[64px] hover:bg-slate-900/[0.04] active:bg-slate-900/[0.07] dark:hover:bg-white/[0.07] dark:active:bg-white/[0.1] transition-colors"
                   >
-                    <Send className="h-3 w-3" />
-                    <span>Open @tech_rudra_07 DM</span>
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="flex h-10 w-10 items-center justify-center rounded-[12px] bg-slate-900/[0.055] dark:bg-white/[0.09] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.9),inset_0_0_0_0.5px_rgba(15,23,42,0.08)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.15),inset_0_0_0_0.5px_rgba(255,255,255,0.08)] shrink-0">
+                        <svg
+                          viewBox="0 0 24 24"
+                          aria-hidden="true"
+                          className="h-[19px] w-[19px] fill-current text-[#0369a1] dark:text-sky-300"
+                        >
+                          <path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z" />
+                        </svg>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="font-display text-[15px] font-semibold text-slate-950 dark:text-[#f5f5f7] leading-tight">
+                          Telegram
+                        </p>
+                        <p className="text-xs text-slate-600 dark:text-[#a1a1aa] truncate mt-0.5">
+                          @tech_rudra_07 · {canShareLocalFiles ? "Attach video & pre-fill query" : "Pre-filled order & query"}
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="h-4 w-4 text-slate-400 dark:text-[#8e8e93] shrink-0 transition-transform group-hover:translate-x-0.5" />
                   </a>
                 </div>
-              )}
 
-              <p className="text-[11px] text-slate-600 dark:text-[#a1a1aa] leading-relaxed">
-                {canShareLocalFiles
-                  ? "On mobile, tapping Instagram or Telegram opens your device share sheet with the actual video file attached and copies your Order ID + full query to clipboard."
-                  : "Telegram pre-fills your Order ID, full query, and video file link automatically. Clicking Instagram copies your complete order details + video file link so you can paste directly into @rudra_podder_."}
-              </p>
-
-              {/* Extra helper actions */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-900/[0.08] dark:border-white/[0.08]">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleCopyFullOrderBrief(channelPopupOrder)
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-3 py-2 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] transition-colors cursor-pointer"
+                {channelShareFeedback && (
+                  <div
+                    role="status"
+                    className="rounded-xl bg-emerald-500/12 dark:bg-emerald-500/15 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-200"
                   >
-                    {copiedBriefOrderId === channelPopupOrder.orderId ? (
-                      <>
-                        <Check className="h-3.5 w-3.5 text-emerald-500" />
-                        <span>Copied Order Brief + Video Link</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5" />
-                        <span>Copy Order Brief &amp; Video Link</span>
-                      </>
-                    )}
-                  </button>
+                    {channelShareFeedback}
+                  </div>
+                )}
 
-                  {canShareLocalFiles && (
+                {canShareLocalFiles && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600 dark:text-[#a1a1aa]">
+                    <span>Direct links:</span>
+                    <a
+                      href={instagramUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() =>
+                        handleSelectChannelRedirect(channelPopupOrder, "instagram")
+                      }
+                      className="inline-flex items-center gap-1 font-medium text-slate-900 dark:text-[#f5f5f7] hover:underline"
+                    >
+                      <span>@rudra_podder_</span>
+                      <ArrowUpRight className="h-3 w-3 text-slate-400 dark:text-[#8e8e93]" />
+                    </a>
+                    <span aria-hidden="true">·</span>
+                    <a
+                      href={telegramUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() =>
+                        handleSelectChannelRedirect(channelPopupOrder, "telegram")
+                      }
+                      className="inline-flex items-center gap-1 font-medium text-slate-900 dark:text-[#f5f5f7] hover:underline"
+                    >
+                      <span>@tech_rudra_07</span>
+                      <ArrowUpRight className="h-3 w-3 text-slate-400 dark:text-[#8e8e93]" />
+                    </a>
+                  </div>
+                )}
+
+                <p className="text-[11px] text-slate-500 dark:text-[#8e8e93] leading-relaxed">
+                  {canShareLocalFiles
+                    ? "On mobile, tapping an option opens your share sheet with the video file attached and copies your Order ID and query to the clipboard."
+                    : "Telegram pre-fills your Order ID, query, and video link. Instagram copies your complete order details and video link for direct paste."}
+                </p>
+
+                {/* Bottom Action Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-900/[0.08] dark:border-white/[0.08]">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() =>
-                        void handleNativeShareOrderFiles(channelPopupOrder)
+                        void handleCopyFullOrderBrief(channelPopupOrder)
                       }
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-3 py-2 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 min-h-[40px] rounded-xl bg-slate-900/[0.055] hover:bg-slate-900/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.13] px-3 py-2 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors cursor-pointer"
                     >
-                      <Share2 className="h-3.5 w-3.5" />
-                      <span>Share Raw Video File</span>
+                      {copiedBriefOrderId === channelPopupOrder.orderId ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                          <span>Copied Brief</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" />
+                          <span>Copy Brief</span>
+                        </>
+                      )}
                     </button>
-                  )}
-                </div>
 
-                <button
-                  type="button"
-                  onClick={() => setChannelPopupOrder(null)}
-                  className="rounded-xl px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-950 dark:text-[#a1a1aa] dark:hover:text-white cursor-pointer"
-                >
-                  Done
-                </button>
+                    {canShareLocalFiles && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleNativeShareOrderFiles(channelPopupOrder)
+                        }
+                        className="inline-flex items-center gap-1.5 min-h-[40px] rounded-xl bg-slate-900/[0.055] hover:bg-slate-900/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.13] px-3 py-2 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors cursor-pointer"
+                      >
+                        <Share2 className="h-3.5 w-3.5" />
+                        <span>Share File</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setChannelPopupOrder(null)}
+                    className="min-h-[40px] rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-white/90 px-4 py-2 text-xs font-medium text-white dark:text-slate-950 transition-colors cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
               </div>
             </div>
           </div>
