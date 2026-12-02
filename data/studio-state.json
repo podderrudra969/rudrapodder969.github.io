@@ -251,5 +251,9 @@
       "isPrimary": true,
       "addedAt": "2026-11-24T22:50:00.000Z"
     }
-  ]
+  ],
+  "orderStats": {
+    "totalOrders": 2,
+    "completedOrders": 0
+  }
 }

@@ -438,6 +438,10 @@ async function startServer() {
           db.customDomains.some((d) => d.domain === host) ||
           host.endsWith(".github.io") ||
           host.endsWith(".vercel.app") ||
+          host.endsWith(".web.app") ||
+          host.endsWith(".firebaseapp.com") ||
+          host.endsWith(".pages.dev") ||
+          host.endsWith(".netlify.app") ||
           host.endsWith(".tmp.now") ||
           host.endsWith(".run.app");
         const appUrlHost =
@@ -683,7 +687,111 @@ async function startServer() {
     res.json({ order });
   });
 
-  // Submit customer editing task with videos/photos -> generates Order ID + forwards to podderrudra969@gmail.com
+  // Chunked media upload endpoint (supports large videos >32MB across Cloud Run proxies)
+  const chunkTempDir = path.join(UPLOAD_DIR, "_chunks");
+  fs.mkdirSync(chunkTempDir, { recursive: true });
+
+  app.post("/api/uploads/chunk", express.raw({ type: "application/octet-stream", limit: "12mb" }), (req, res) => {
+    try {
+      const uploadId =
+        typeof req.query.uploadId === "string"
+          ? req.query.uploadId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64)
+          : "";
+      const chunkIndex = Number(req.query.chunkIndex);
+      const totalChunks = Number(req.query.totalChunks);
+      const rawName =
+        typeof req.query.fileName === "string" && req.query.fileName.trim()
+          ? req.query.fileName.trim().slice(0, 140)
+          : "upload.mp4";
+      const mimeType =
+        typeof req.query.mimeType === "string" && req.query.mimeType.trim()
+          ? req.query.mimeType.trim().slice(0, 120)
+          : "application/octet-stream";
+
+      if (
+        !uploadId ||
+        !Number.isInteger(chunkIndex) ||
+        !Number.isInteger(totalChunks) ||
+        chunkIndex < 0 ||
+        totalChunks <= 0 ||
+        chunkIndex >= totalChunks ||
+        totalChunks > 256 ||
+        !Buffer.isBuffer(req.body)
+      ) {
+        res.status(400).json({ error: "Invalid chunk upload metadata." });
+        return;
+      }
+
+      const partDir = path.join(chunkTempDir, uploadId);
+      fs.mkdirSync(partDir, { recursive: true });
+      fs.writeFileSync(path.join(partDir, `${String(chunkIndex).padStart(5, "0")}.part`), req.body);
+
+      if (chunkIndex < totalChunks - 1) {
+        res.status(200).json({ received: true, chunkIndex, totalChunks });
+        return;
+      }
+
+      const ext = path.extname(rawName).toLowerCase();
+      const storedFilename = `${crypto.randomUUID()}${ext}`;
+      const finalPath = path.join(UPLOAD_DIR, storedFilename);
+      const writeFd = fs.openSync(finalPath, "w");
+      let totalSize = 0;
+      try {
+        for (let i = 0; i < totalChunks; i++) {
+          const partPath = path.join(partDir, `${String(i).padStart(5, "0")}.part`);
+          if (!fs.existsSync(partPath)) {
+            throw new Error(`Missing upload chunk ${i + 1} of ${totalChunks}`);
+          }
+          const chunkBuf = fs.readFileSync(partPath);
+          fs.writeSync(writeFd, chunkBuf);
+          totalSize += chunkBuf.length;
+        }
+      } finally {
+        fs.closeSync(writeFd);
+        fs.rmSync(partDir, { recursive: true, force: true });
+      }
+
+      const assetType = inferAssetType(mimeType, rawName);
+      const id = `asset-${crypto.randomUUID().slice(0, 8)}`;
+      const asset: StudioAsset = {
+        id,
+        name: rawName,
+        type: assetType,
+        mimeType,
+        url: `/api/assets/${id}/stream?file=${encodeURIComponent(storedFilename)}`,
+        thumbnailUrl:
+          assetType === "image"
+            ? `/api/assets/${id}/stream?file=${encodeURIComponent(storedFilename)}`
+            : undefined,
+        sizeBytes: totalSize,
+        durationSec: assetType === "video" ? 10 : 6,
+        resolution: assetType === "audio" ? "48kHz / 24-bit" : "Original Master",
+        fps: 24,
+        codec:
+          assetType === "video"
+            ? "Uploaded Video"
+            : assetType === "audio"
+              ? "Uploaded Audio"
+              : "Uploaded Photo",
+        colorSpace: assetType === "audio" ? "Stereo 2.0" : "Rec.709",
+        uploadedBy: "Customer Upload",
+        uploadedAt: new Date().toISOString(),
+        isDefault: false,
+      };
+      db.assets.unshift(asset);
+      saveDatabase();
+      broadcastAllRooms({ type: "asset:created", asset });
+
+      res.status(201).json({ completed: true, asset });
+    } catch (err) {
+      console.error("Chunk upload error:", err);
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to assemble chunked upload.",
+      });
+    }
+  });
+
+  // Submit customer editing task with videos/photos -> generates Order ID
   app.post("/api/orders", withUploadErrorHandling(upload.array("files", 12)), async (req, res) => {
     try {
       const customerName =
@@ -729,6 +837,28 @@ async function startServer() {
           : generateOrderId();
       const files = Array.isArray(req.files) ? req.files : [];
       const attachments: StudioAsset[] = [];
+
+      const rawPreUploadedIds = req.body?.preUploadedAssetIds;
+      if (typeof rawPreUploadedIds === "string" && rawPreUploadedIds.trim()) {
+        try {
+          const idList = JSON.parse(rawPreUploadedIds) as unknown;
+          if (Array.isArray(idList)) {
+            for (const rawId of idList.slice(0, 12)) {
+              if (typeof rawId !== "string") continue;
+              const existingAsset = db.assets.find((a) => a.id === rawId && !a.isDefault);
+              if (existingAsset) {
+                existingAsset.name = existingAsset.name.startsWith(`[${orderId}]`)
+                  ? existingAsset.name
+                  : `[${orderId}] ${existingAsset.name.slice(0, 96)}`;
+                existingAsset.uploadedBy = `${customerName} (${orderId})`;
+                attachments.push(existingAsset);
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed preUploadedAssetIds JSON
+        }
+      }
 
       for (const file of files) {
         const mime = file.mimetype || "application/octet-stream";

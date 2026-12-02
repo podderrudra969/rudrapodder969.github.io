@@ -456,6 +456,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
   const [copiedBriefOrderId, setCopiedBriefOrderId] = useState<string | null>(null);
   const [recentLocalFiles, setRecentLocalFiles] = useState<Record<string, File[]>>({});
   const [channelPopupOrder, setChannelPopupOrder] = useState<CustomerOrder | null>(null);
+  const [channelShareFeedback, setChannelShareFeedback] = useState<string | null>(null);
   const [channelRedirectBanner, setChannelRedirectBanner] = useState<{
     orderId: string;
     phase: "awaiting_choice" | "instagram" | "telegram" | "shared" | "copied";
@@ -935,6 +936,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       setSearchQuery("");
       setLookupError(null);
 
+      setChannelShareFeedback(null);
       setChannelPopupOrder(sanitizedCreated);
       setChannelRedirectBanner({
         orderId: sanitizedCreated.orderId,
@@ -965,75 +967,148 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       void finalizeCreatedOrder(localOrder);
     };
 
-    const formData = new FormData();
-    formData.append("orderId", preGeneratedOrderId);
-    formData.append("customerName", trimmedName);
-    formData.append("customerEmail", trimmedEmail);
-    formData.append("taskTitle", trimmedTitle);
-    formData.append("editType", editType);
-    formData.append("deliveryFormat", deliveryFormat);
-    formData.append("instructions", trimmedInstructions);
-    for (const file of queuedFiles) {
-      formData.append("files", file);
-    }
+    const totalBytes = submittedFiles.reduce((acc, f) => acc + f.size, 0);
+    const CHUNK_THRESHOLD_BYTES = 8 * 1024 * 1024;
+    const CHUNK_SIZE_BYTES = 4 * 1024 * 1024;
 
-    setSubmitProgress(0);
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", apiUrl("/api/orders"));
-    xhr.timeout = 180_000;
-
-    xhr.upload.onprogress = (evt) => {
-      if (evt.lengthComputable && evt.total > 0) {
-        setSubmitProgress(Math.round((evt.loaded / evt.total) * 100));
+    const submitOrderWithFormData = (preUploadedAssetIds?: string[]) => {
+      const formData = new FormData();
+      formData.append("orderId", preGeneratedOrderId);
+      formData.append("customerName", trimmedName);
+      formData.append("customerEmail", trimmedEmail);
+      formData.append("taskTitle", trimmedTitle);
+      formData.append("editType", editType);
+      formData.append("deliveryFormat", deliveryFormat);
+      formData.append("instructions", trimmedInstructions);
+      if (preUploadedAssetIds && preUploadedAssetIds.length > 0) {
+        formData.append("preUploadedAssetIds", JSON.stringify(preUploadedAssetIds));
+      } else {
+        for (const file of submittedFiles) {
+          formData.append("files", file);
+        }
       }
-    };
 
-    xhr.onload = () => {
-      setSubmitProgress(null);
-      let parsed: {
-        order?: CustomerOrder;
-        orderStats?: StudioOrderStats;
-        error?: string;
-      } | null = null;
-      try {
-        parsed = JSON.parse(xhr.responseText) as {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", apiUrl("/api/orders"));
+      xhr.timeout = 180_000;
+
+      xhr.upload.onprogress = (evt) => {
+        if (!preUploadedAssetIds && evt.lengthComputable && evt.total > 0) {
+          setSubmitProgress(Math.round((evt.loaded / evt.total) * 100));
+        }
+      };
+
+      xhr.onload = () => {
+        setSubmitProgress(null);
+        let parsed: {
           order?: CustomerOrder;
           orderStats?: StudioOrderStats;
           error?: string;
-        };
-      } catch {
-        parsed = null;
-      }
+        } | null = null;
+        try {
+          parsed = JSON.parse(xhr.responseText) as {
+            order?: CustomerOrder;
+            orderStats?: StudioOrderStats;
+            error?: string;
+          };
+        } catch {
+          parsed = null;
+        }
 
-      if (xhr.status >= 200 && xhr.status < 300 && parsed?.order) {
-        void finalizeCreatedOrder(normalizeOrder(parsed.order), parsed.orderStats);
-      } else if (!parsed?.error && (xhr.status === 0 || xhr.status === 404 || xhr.status >= 500 || Boolean(getApiBaseOrigin()))) {
+        if (xhr.status >= 200 && xhr.status < 300 && parsed?.order) {
+          void finalizeCreatedOrder(normalizeOrder(parsed.order), parsed.orderStats);
+        } else if (
+          !parsed?.error &&
+          (xhr.status === 0 ||
+            xhr.status === 404 ||
+            xhr.status === 413 ||
+            xhr.status >= 500 ||
+            Boolean(getApiBaseOrigin()))
+        ) {
+          completeWithOfflineOrder();
+        } else {
+          setSubmitError(
+            parsed?.error ||
+              `Unable to submit task (HTTP ${xhr.status || "error"}). Please try again.`
+          );
+        }
+      };
+
+      xhr.ontimeout = () => {
+        setSubmitProgress(null);
+        if (getApiBaseOrigin()) {
+          completeWithOfflineOrder();
+        } else {
+          setSubmitError(
+            "Order upload timed out. Try smaller files or check your connection."
+          );
+        }
+      };
+
+      xhr.onerror = () => {
+        setSubmitProgress(null);
         completeWithOfflineOrder();
-      } else {
-        setSubmitError(
-          parsed?.error ||
-            `Unable to submit task (HTTP ${xhr.status || "error"}). Please try again.`
-        );
-      }
+      };
+
+      xhr.send(formData);
     };
 
-    xhr.ontimeout = () => {
-      setSubmitProgress(null);
-      if (getApiBaseOrigin()) {
-        completeWithOfflineOrder();
-      } else {
-        setSubmitError(
-          "Order upload timed out. Try smaller files or check your connection."
-        );
-      }
-    };
+    setSubmitProgress(0);
+    if (totalBytes > CHUNK_THRESHOLD_BYTES && submittedFiles.length > 0) {
+      void (async () => {
+        try {
+          const uploadedAssetIds: string[] = [];
+          let uploadedBytes = 0;
+          for (const file of submittedFiles) {
+            const uploadId = `${preGeneratedOrderId}-${crypto.randomUUID().slice(0, 8)}`;
+            const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE_BYTES));
+            let completedAssetId: string | null = null;
+            for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+              const start = chunkIndex * CHUNK_SIZE_BYTES;
+              const end = Math.min(file.size, start + CHUNK_SIZE_BYTES);
+              const blobChunk = file.slice(start, end);
+              const q = new URLSearchParams({
+                uploadId,
+                chunkIndex: String(chunkIndex),
+                totalChunks: String(totalChunks),
+                fileName: file.name,
+                mimeType: file.type || "application/octet-stream",
+              });
+              const res = await fetch(apiUrl(`/api/uploads/chunk?${q.toString()}`), {
+                method: "POST",
+                headers: { "Content-Type": "application/octet-stream" },
+                body: blobChunk,
+              });
+              if (!res.ok) {
+                throw new Error(`Chunk upload HTTP ${res.status}`);
+              }
+              const payload = (await res.json()) as {
+                completed?: boolean;
+                asset?: StudioAsset;
+              };
+              if (payload.asset?.id) {
+                completedAssetId = payload.asset.id;
+              }
+              uploadedBytes += end - start;
+              setSubmitProgress(
+                Math.min(98, Math.round((uploadedBytes / Math.max(1, totalBytes)) * 98))
+              );
+            }
+            if (completedAssetId) {
+              uploadedAssetIds.push(completedAssetId);
+            }
+          }
+          setSubmitProgress(99);
+          submitOrderWithFormData(uploadedAssetIds);
+        } catch {
+          setSubmitProgress(null);
+          completeWithOfflineOrder();
+        }
+      })();
+      return;
+    }
 
-    xhr.onerror = () => {
-      setSubmitProgress(null);
-      completeWithOfflineOrder();
-    };
-
-    xhr.send(formData);
+    submitOrderWithFormData();
   };
 
   const handleStatusChange = async (orderId: string, status: OrderStatus) => {
@@ -1154,7 +1229,9 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
   const handleSelectChannelRedirect = (
     order: CustomerOrder,
-    channel: "instagram" | "telegram"
+    channel: "instagram" | "telegram",
+    closePopup = true,
+    customDetail?: string
   ) => {
     const { message } = buildSocialOrderPayload(order);
     void copyToClipboard(message);
@@ -1163,9 +1240,10 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       channel === "telegram" ? "telegram_redirect" : "instagram_redirect";
     const dispatchedAt = new Date().toISOString();
     const detail =
-      channel === "telegram"
+      customDetail ||
+      (channel === "telegram"
         ? `Redirected to Telegram (@tech_rudra_07) with Order ${order.orderId}, video link(s), and full query pre-filled.`
-        : `Redirected to Instagram (@rudra_podder_) and copied Order ${order.orderId}, video link(s), and full query to clipboard — paste & send in chat!`;
+        : `Redirected to Instagram (@rudra_podder_) and copied Order ${order.orderId}, video link(s), and full query to clipboard — paste & send in chat!`);
 
     const updatedOrder: CustomerOrder = normalizeOrder({
       ...order,
@@ -1185,7 +1263,9 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     setLatestOrder((prev) =>
       prev && prev.orderId === updatedOrder.orderId ? updatedOrder : prev
     );
-    setChannelPopupOrder(null);
+    if (closePopup) {
+      setChannelPopupOrder(null);
+    }
     setChannelRedirectBanner({
       orderId: updatedOrder.orderId,
       phase: channel,
@@ -1197,6 +1277,53 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ channel }),
     }).catch(() => null);
+  };
+
+  const handleChannelOptionClick = (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    order: CustomerOrder,
+    channel: "instagram" | "telegram"
+  ) => {
+    const localFiles = recentLocalFiles[order.orderId] || [];
+    const { title, message } = buildSocialOrderPayload(order);
+    void copyToClipboard(message);
+
+    const canNativeShareFiles =
+      localFiles.length > 0 &&
+      typeof navigator !== "undefined" &&
+      typeof navigator.share === "function" &&
+      typeof navigator.canShare === "function" &&
+      navigator.canShare({ files: localFiles });
+
+    if (canNativeShareFiles) {
+      e.preventDefault();
+      setChannelShareFeedback(null);
+      void navigator
+        .share({
+          files: localFiles,
+          title,
+          text: message,
+        })
+        .then(() => {
+          const successMsg =
+            channel === "telegram"
+              ? `Shared video file(s), Order ${order.orderId}, and full query! If you still need the chat link, tap Direct Telegram Chat below.`
+              : `Shared video file(s) to Instagram! Order ${order.orderId} & full query are copied to your clipboard — tap Direct Instagram DM below to paste if Instagram didn't attach the text.`;
+          setChannelShareFeedback(successMsg);
+          handleSelectChannelRedirect(order, channel, false, successMsg);
+        })
+        .catch((err) => {
+          if (err instanceof Error && err.name === "AbortError") {
+            return;
+          }
+          setChannelShareFeedback(
+            `Device share sheet was blocked by this preview frame. Tap "Direct ${channel === "telegram" ? "Telegram" : "Instagram"} Link" below (Order ID, query & video link are copied and ready).`
+          );
+        });
+      return;
+    }
+
+    handleSelectChannelRedirect(order, channel, true);
   };
 
   const handleNativeShareOrderFiles = async (order: CustomerOrder) => {
@@ -1229,6 +1356,9 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       if (err instanceof Error && err.name === "AbortError") {
         return;
       }
+      setChannelShareFeedback(
+        "Device file sharing is unavailable inside this embedded preview frame. Use the direct chat link below or open the app in a full mobile browser tab."
+      );
     }
   };
 
@@ -1987,8 +2117,8 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                         href={instagramUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        onClick={() =>
-                          handleSelectChannelRedirect(latestOrder, "instagram")
+                        onClick={(e) =>
+                          handleChannelOptionClick(e, latestOrder, "instagram")
                         }
                         className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#E1306C] to-[#C13584] px-4 py-2.5 text-xs font-semibold text-white shadow-[0_4px_14px_-4px_rgba(225,48,108,0.5)] hover:opacity-95 transition-opacity"
                       >
@@ -2001,8 +2131,8 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                         href={telegramUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        onClick={() =>
-                          handleSelectChannelRedirect(latestOrder, "telegram")
+                        onClick={(e) =>
+                          handleChannelOptionClick(e, latestOrder, "telegram")
                         }
                         className="inline-flex items-center gap-2 rounded-xl bg-[#229ED9] px-4 py-2.5 text-xs font-semibold text-white shadow-[0_4px_14px_-4px_rgba(34,158,217,0.5)] hover:bg-[#1d8ec4] transition-colors"
                       >
@@ -2013,7 +2143,10 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => setChannelPopupOrder(latestOrder)}
+                        onClick={() => {
+                          setChannelShareFeedback(null);
+                          setChannelPopupOrder(latestOrder);
+                        }}
                         className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors cursor-pointer"
                       >
                         <Share2 className="h-3.5 w-3.5" />
@@ -2254,8 +2387,8 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                               href={instagramUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              onClick={() =>
-                                handleSelectChannelRedirect(order, "instagram")
+                              onClick={(e) =>
+                                handleChannelOptionClick(e, order, "instagram")
                               }
                               className="inline-flex items-center gap-1 text-xs font-semibold text-[#E1306C] hover:underline"
                             >
@@ -2266,8 +2399,8 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                               href={telegramUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              onClick={() =>
-                                handleSelectChannelRedirect(order, "telegram")
+                              onClick={(e) =>
+                                handleChannelOptionClick(e, order, "telegram")
                               }
                               className="inline-flex items-center gap-1 text-xs font-semibold text-[#229ED9] hover:underline"
                             >
@@ -2438,8 +2571,8 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                   href={instagramUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  onClick={() =>
-                    handleSelectChannelRedirect(channelPopupOrder, "instagram")
+                  onClick={(e) =>
+                    handleChannelOptionClick(e, channelPopupOrder, "instagram")
                   }
                   className="group flex items-center justify-between gap-3 rounded-2xl bg-gradient-to-br from-[#F58529] via-[#DD2A7B] to-[#8134AF] p-4 text-white shadow-[0_10px_26px_-8px_rgba(221,42,123,0.65)] hover:opacity-95 transition-opacity"
                 >
@@ -2455,7 +2588,9 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                         INSTAGRAM
                       </p>
                       <p className="text-[11px] text-white/85 truncate">
-                        @rudra_podder_
+                        {canShareLocalFiles
+                          ? "Attach Video + Copy Brief"
+                          : "@rudra_podder_"}
                       </p>
                     </div>
                   </div>
@@ -2466,8 +2601,8 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                   href={telegramUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  onClick={() =>
-                    handleSelectChannelRedirect(channelPopupOrder, "telegram")
+                  onClick={(e) =>
+                    handleChannelOptionClick(e, channelPopupOrder, "telegram")
                   }
                   className="group flex items-center justify-between gap-3 rounded-2xl bg-gradient-to-br from-[#2AABEE] to-[#229ED9] p-4 text-white shadow-[0_10px_26px_-8px_rgba(34,158,217,0.65)] hover:opacity-95 transition-opacity"
                 >
@@ -2483,7 +2618,9 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                         Telegram
                       </p>
                       <p className="text-[11px] text-white/85 truncate">
-                        @tech_rudra_07
+                        {canShareLocalFiles
+                          ? "Attach Video + Query"
+                          : "@tech_rudra_07"}
                       </p>
                     </div>
                   </div>
@@ -2491,8 +2628,51 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                 </a>
               </div>
 
+              {channelShareFeedback && (
+                <div
+                  role="status"
+                  className="rounded-xl bg-emerald-500/12 dark:bg-emerald-500/15 px-3.5 py-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+                >
+                  {channelShareFeedback}
+                </div>
+              )}
+
+              {canShareLocalFiles && (
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="text-slate-600 dark:text-[#a1a1aa]">
+                    Direct chat links:
+                  </span>
+                  <a
+                    href={instagramUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() =>
+                      handleSelectChannelRedirect(channelPopupOrder, "instagram")
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-2.5 py-1 font-medium text-[#E1306C]"
+                  >
+                    <Instagram className="h-3 w-3" />
+                    <span>Open @rudra_podder_ DM</span>
+                  </a>
+                  <a
+                    href={telegramUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() =>
+                      handleSelectChannelRedirect(channelPopupOrder, "telegram")
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-2.5 py-1 font-medium text-[#229ED9]"
+                  >
+                    <Send className="h-3 w-3" />
+                    <span>Open @tech_rudra_07 DM</span>
+                  </a>
+                </div>
+              )}
+
               <p className="text-[11px] text-slate-600 dark:text-[#a1a1aa] leading-relaxed">
-                Telegram pre-fills your Order ID, full query, and video file link automatically. Clicking Instagram automatically copies your complete order details + video file link so you can paste directly into <span className="font-mono text-slate-900 dark:text-[#f5f5f7]">@rudra_podder_</span>.
+                {canShareLocalFiles
+                  ? "On mobile, tapping Instagram or Telegram opens your device share sheet with the actual video file attached and copies your Order ID + full query to clipboard."
+                  : "Telegram pre-fills your Order ID, full query, and video file link automatically. Clicking Instagram copies your complete order details + video file link so you can paste directly into @rudra_podder_."}
               </p>
 
               {/* Extra helper actions */}
