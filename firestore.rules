@@ -193,6 +193,8 @@ service cloud.firestore {
         && data.forwardTarget.size() <= 160
         && data.emailDispatchStatus is string
         && data.emailDispatchStatus in [
+          'instagram_redirect',
+          'telegram_redirect',
           'smtp_sent',
           'resend_sent',
           'webhook_sent',
@@ -332,6 +334,27 @@ service cloud.firestore {
             && incoming().status == existing().status
             && incoming().diff(existing()).affectedKeys().hasOnly(['emailDispatchStatus', 'dispatchNote', 'attachmentUrls', 'updatedAt']))
         );
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // Write-only guest order intake (zero public reads/lists/updates; strictly admin readable/manageable)
+    match /order_intakes/{orderId} {
+      allow get: if isValidId(orderId) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(orderId)
+        && isValidOrder(incoming(), orderId)
+        && incoming().ownerUid == 'guest'
+        && incoming().status == 'Queued'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(orderId)
+        && isAdmin()
+        && isValidOrder(incoming(), orderId)
+        && incoming().orderId == existing().orderId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'emailDispatchStatus', 'dispatchNote', 'updatedAt']);
       allow delete: if isValidId(orderId) && isAdmin();
     }
 

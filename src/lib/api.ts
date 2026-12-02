@@ -32,6 +32,15 @@ export function apiUrl(path: string): string {
   return `${base}${normalized}`;
 }
 
+export function getFallbackBackendOrigin(): string | null {
+  if (typeof window === "undefined") return null;
+  const origin = window.location.origin.toLowerCase();
+  if (origin === DEFAULT_BACKEND_ORIGIN.toLowerCase()) {
+    return null;
+  }
+  return DEFAULT_BACKEND_ORIGIN;
+}
+
 export function wsUrl(path = "/ws"): string {
   const base = getApiBaseOrigin();
   const normalized = path.startsWith("/") ? path : `/${path}`;

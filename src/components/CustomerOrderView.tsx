@@ -5,13 +5,20 @@ import type {
   OrderStatus,
   StudioAsset,
 } from "../types/studio";
-import { apiUrl, getApiBaseOrigin, mediaUrl, staticUrl } from "../lib/api";
+import {
+  apiUrl,
+  getApiBaseOrigin,
+  getFallbackBackendOrigin,
+  mediaUrl,
+  staticUrl,
+} from "../lib/api";
 import { copyToClipboard } from "../lib/clipboard";
 import {
   deleteOrderFromFirestore,
   getOrderByIdFromFirestore,
   recordCompletedOrderInFirestoreStats,
   recordNewOrderInFirestoreStats,
+  saveOrderToFirestore,
   subscribeToOrdersInFirestore,
   subscribeToOrderStatsInFirestore,
   updateOrderStatusInFirestore,
@@ -611,8 +618,11 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
   const fetchOrdersList = useCallback(async () => {
     setLoadingOrders(true);
     setOrdersLoadError(null);
-    try {
-      const res = await fetch(apiUrl("/api/orders"));
+    let primaryError: unknown = null;
+    let combinedServerOrders: CustomerOrder[] = [];
+
+    const readEndpoint = async (endpoint: string): Promise<CustomerOrder[]> => {
+      const res = await fetch(endpoint);
       if (!res.ok) {
         throw new Error(`Server returned status ${res.status}`);
       }
@@ -620,19 +630,43 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         orders?: CustomerOrder[];
         orderStats?: StudioOrderStats;
       };
-      const serverOrders = Array.isArray(data.orders)
+      if (data.orderStats) {
+        mergeOrderStats(data.orderStats);
+      }
+      return Array.isArray(data.orders)
         ? data.orders
             .map(normalizeOrder)
             .filter((o) => !deletedOrderIdsRef.current.has(o.orderId.toUpperCase()))
         : [];
-      if (data.orderStats) {
-        mergeOrderStats(data.orderStats);
+    };
+
+    try {
+      combinedServerOrders = await readEndpoint(apiUrl("/api/orders"));
+    } catch (err) {
+      primaryError = err;
+    }
+
+    const fallbackOrigin = getFallbackBackendOrigin();
+    if (fallbackOrigin) {
+      try {
+        const fallbackOrders = await readEndpoint(`${fallbackOrigin}/api/orders`);
+        if (fallbackOrders.length > 0) {
+          combinedServerOrders = mergeOrderLists(
+            combinedServerOrders,
+            fallbackOrders
+          );
+        }
+      } catch {
+        // Fallback shared container may be unavailable
       }
+    }
+
+    if (combinedServerOrders.length > 0 || !primaryError) {
       setOrders((prev) => {
         const filteredPrev = prev.filter(
           (o) => !deletedOrderIdsRef.current.has(o.orderId.toUpperCase())
         );
-        const merged = mergeOrderLists(serverOrders, filteredPrev);
+        const merged = mergeOrderLists(combinedServerOrders, filteredPrev);
         persistCachedOrders(merged);
         return merged;
       });
@@ -651,30 +685,28 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
             ? null
             : prev;
         }
-        const freshMatch = serverOrders.find(
+        const freshMatch = combinedServerOrders.find(
           (o) => o.orderId.toUpperCase() === storedId.toUpperCase()
         );
         return freshMatch ?? prev;
       });
-    } catch (err) {
-      if (!getApiBaseOrigin()) {
-        setOrdersLoadError(
-          err instanceof Error
-            ? `Could not refresh live queue from studio server (${err.message}).`
-            : "Could not refresh live queue from studio server."
-        );
-      }
-    } finally {
-      setLoadingOrders(false);
+    } else if (primaryError && !getApiBaseOrigin()) {
+      setOrdersLoadError(
+        primaryError instanceof Error
+          ? `Could not refresh live queue from studio server (${primaryError.message}).`
+          : "Could not refresh live queue from studio server."
+      );
     }
-  }, []);
+
+    setLoadingOrders(false);
+  }, [mergeOrderStats]);
 
   useEffect(() => {
     fetchOrdersList();
   }, [fetchOrdersList]);
 
   useEffect(() => {
-    if (!isStudioAdmin || !currentUserUid) return;
+    if (!currentUserUid) return;
     const unsubscribeStats = subscribeToOrderStatsInFirestore(
       currentUserUid,
       (stats) => {
@@ -682,12 +714,12 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       }
     );
     return () => unsubscribeStats();
-  }, [isStudioAdmin, currentUserUid, mergeOrderStats]);
+  }, [currentUserUid, mergeOrderStats]);
 
   useEffect(() => {
-    if (!isStudioAdmin || !currentUserUid) return;
+    if (!currentUserUid) return;
     const unsubscribe = subscribeToOrdersInFirestore(
-      { isAdmin: true, ownerUid: currentUserUid },
+      { isAdmin: isStudioAdmin, ownerUid: currentUserUid },
       (firestoreOrders) => {
         const currentIds = new Set(
           firestoreOrders.map((o) => o.orderId.toUpperCase())
@@ -741,7 +773,10 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         console.warn("Firestore orders subscription warning:", err.message);
       }
     );
-    return () => unsubscribe();
+    return () => {
+      unsubscribe();
+      prevFirestoreIdsRef.current.clear();
+    };
   }, [currentUserUid, isStudioAdmin, scheduleAutoDeleteCompletedOrder]);
 
   useEffect(() => {
@@ -837,7 +872,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
     setLookingUpOrder(true);
     try {
-      if (isStudioAdmin) {
+      if (isStudioAdmin || currentUserUid) {
         try {
           const firestoreMatch = await getOrderByIdFromFirestore(trimmed);
           if (firestoreMatch) {
@@ -855,13 +890,36 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         }
       }
 
-      const res = await fetch(apiUrl(`/api/orders/${encodeURIComponent(trimmed)}`));
-      const data = (await res.json()) as { order?: CustomerOrder; error?: string };
-      if (!res.ok || !data.order) {
-        setLookupError(data.error || `Order ID "${trimmed}" was not found.`);
+      const fetchSingleOrder = async (
+        endpoint: string
+      ): Promise<CustomerOrder | null> => {
+        try {
+          const res = await fetch(endpoint);
+          if (!res.ok) return null;
+          const data = (await res.json()) as { order?: CustomerOrder };
+          return data.order ? normalizeOrder(data.order) : null;
+        } catch {
+          return null;
+        }
+      };
+
+      let found = await fetchSingleOrder(
+        apiUrl(`/api/orders/${encodeURIComponent(trimmed)}`)
+      );
+      if (!found) {
+        const fallbackOrigin = getFallbackBackendOrigin();
+        if (fallbackOrigin) {
+          found = await fetchSingleOrder(
+            `${fallbackOrigin}/api/orders/${encodeURIComponent(trimmed)}`
+          );
+        }
+      }
+
+      if (!found) {
+        setLookupError(`Order ID "${trimmed}" was not found in studio records.`);
         return;
       }
-      const found = normalizeOrder(data.order);
+
       setOrders((prev) => {
         const next = mergeOrderLists([found], prev);
         persistCachedOrders(next, found.orderId);
@@ -902,12 +960,21 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
     const finalizeCreatedOrder = async (
       created: CustomerOrder,
-      serverStats?: StudioOrderStats
+      serverStats?: StudioOrderStats,
+      options?: { skipFirestoreSave?: boolean }
     ) => {
       const sanitizedCreated: CustomerOrder = {
         ...created,
         dispatchNote: `Order ${created.orderId} confirmed. Choose Instagram or Telegram to send your Order ID, video file, and full query.`,
       };
+
+      if (!options?.skipFirestoreSave) {
+        try {
+          await saveOrderToFirestore(sanitizedCreated);
+        } catch (fsErr) {
+          console.warn("Could not sync created order to Firestore:", fsErr);
+        }
+      }
 
       if (serverStats) {
         mergeOrderStats(serverStats);
@@ -966,7 +1033,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       }
     };
 
-    const completeWithOfflineOrder = () => {
+    const completeWithOfflineOrder = async () => {
       const localOrder = createLocalFallbackOrder({
         orderId: preGeneratedOrderId,
         customerName: trimmedName,
@@ -977,7 +1044,20 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         instructions: trimmedInstructions,
         files: submittedFiles,
       });
-      void finalizeCreatedOrder(localOrder);
+      try {
+        await saveOrderToFirestore(localOrder);
+      } catch (fsErr) {
+        console.warn("Could not save order to Firestore:", fsErr);
+        setSubmitProgress(null);
+        setSubmitError(
+          "Could not reach the studio server or database to save your order. Please check your connection and try again."
+        );
+        return;
+      }
+      setSubmitProgress(null);
+      await finalizeCreatedOrder(localOrder, undefined, {
+        skipFirestoreSave: true,
+      });
     };
 
     const totalBytes = submittedFiles.reduce((acc, f) => acc + f.size, 0);
@@ -1038,7 +1118,8 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
             xhr.status >= 500 ||
             Boolean(getApiBaseOrigin()))
         ) {
-          completeWithOfflineOrder();
+          setSubmitProgress(99);
+          void completeWithOfflineOrder();
         } else {
           setSubmitError(
             parsed?.error ||
@@ -1048,19 +1129,13 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       };
 
       xhr.ontimeout = () => {
-        setSubmitProgress(null);
-        if (getApiBaseOrigin()) {
-          completeWithOfflineOrder();
-        } else {
-          setSubmitError(
-            "Order upload timed out. Try smaller files or check your connection."
-          );
-        }
+        setSubmitProgress(99);
+        void completeWithOfflineOrder();
       };
 
       xhr.onerror = () => {
-        setSubmitProgress(null);
-        completeWithOfflineOrder();
+        setSubmitProgress(99);
+        void completeWithOfflineOrder();
       };
 
       xhr.send(formData);
@@ -1114,8 +1189,8 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
           setSubmitProgress(99);
           submitOrderWithFormData(uploadedAssetIds);
         } catch {
-          setSubmitProgress(null);
-          completeWithOfflineOrder();
+          setSubmitProgress(99);
+          void completeWithOfflineOrder();
         }
       })();
       return;
@@ -1284,6 +1359,13 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       phase: channel,
       detail,
     });
+
+    if (currentUserUid) {
+      void updateOrderStatusInFirestore(order.orderId, updatedOrder.status, {
+        emailDispatchStatus: nextStatus,
+        dispatchNote: detail,
+      }).catch(() => null);
+    }
 
     void fetch(apiUrl(`/api/orders/${encodeURIComponent(order.orderId)}/resend`), {
       method: "POST",

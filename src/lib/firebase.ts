@@ -667,14 +667,10 @@ function mapSnapshotToOrder(docId: string, data: Record<string, unknown>): Custo
   };
 }
 
-export async function saveOrderToFirestore(order: CustomerOrder): Promise<void> {
-  const currentUser = auth.currentUser;
-  if (!currentUser) return;
+const ORDER_COLLECTION_BY_ID = new Map<string, "orders" | "order_intakes">();
 
+function buildFirestoreOrderPayload(order: CustomerOrder, ownerUid: string) {
   const safeId = order.orderId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 128);
-  if (!safeId) return;
-  const path = `orders/${safeId}`;
-
   const rawAttachments = Array.isArray(order.attachments)
     ? order.attachments.slice(0, 12)
     : [];
@@ -712,11 +708,11 @@ export async function saveOrderToFirestore(order: CustomerOrder): Promise<void> 
 
   const payload: Record<string, unknown> = {
     orderId: safeId,
-    ownerUid: currentUser.uid.slice(0, 128),
+    ownerUid: ownerUid.slice(0, 128),
     customerName: (order.customerName.trim() || "Client").slice(0, 60),
     customerEmail: (
       order.customerEmail.trim() ||
-      currentUser.email ||
+      auth.currentUser?.email ||
       "client@rudra-edits.local"
     ).slice(0, 160),
     taskTitle: (order.taskTitle.trim() || "Editing Task").slice(0, 140),
@@ -727,7 +723,7 @@ export async function saveOrderToFirestore(order: CustomerOrder): Promise<void> 
     ),
     instructions: (order.instructions.trim() || "-").slice(0, 4000),
     forwardTarget: (
-      order.forwardTarget.trim() || "podderrudra969@gmail.com"
+      order.forwardTarget.trim() || "https://ig.me/m/rudra_podder_"
     ).slice(0, 160),
     emailDispatchStatus,
     status: "Queued",
@@ -741,8 +737,20 @@ export async function saveOrderToFirestore(order: CustomerOrder): Promise<void> 
     payload.dispatchNote = order.dispatchNote.trim().slice(0, 500);
   }
 
+  return { safeId, payload };
+}
+
+export async function saveOrderToFirestore(order: CustomerOrder): Promise<void> {
+  const currentUser = auth.currentUser;
+  const targetCollection = currentUser ? "orders" : "order_intakes";
+  const ownerUid = currentUser ? currentUser.uid : "guest";
+  const { safeId, payload } = buildFirestoreOrderPayload(order, ownerUid);
+  if (!safeId) return;
+
+  const path = `${targetCollection}/${safeId}`;
   try {
-    await setDoc(doc(db, "orders", safeId), payload);
+    await setDoc(doc(db, targetCollection, safeId), payload);
+    ORDER_COLLECTION_BY_ID.set(safeId.toUpperCase(), targetCollection);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -758,6 +766,23 @@ export function subscribeToOrdersInFirestore(
     return () => {};
   }
 
+  let primaryOrders: CustomerOrder[] = [];
+  let guestIntakes: CustomerOrder[] = [];
+
+  const emitMerged = () => {
+    const map = new Map<string, CustomerOrder>();
+    for (const o of guestIntakes) {
+      map.set(o.orderId.toUpperCase(), o);
+    }
+    for (const o of primaryOrders) {
+      map.set(o.orderId.toUpperCase(), o);
+    }
+    const merged = Array.from(map.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    onData(merged);
+  };
+
   const path = "orders";
   const q = options.isAdmin
     ? query(collection(db, path), limit(100))
@@ -767,17 +792,15 @@ export function subscribeToOrdersInFirestore(
         limit(100)
       );
 
-  return onSnapshot(
+  const unsubPrimary = onSnapshot(
     q,
     (snapshot) => {
-      const list = snapshot.docs.map((snap) =>
-        mapSnapshotToOrder(snap.id, snap.data() as Record<string, unknown>)
-      );
-      list.sort(
-        (a, b) =>
-          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      );
-      onData(list);
+      primaryOrders = snapshot.docs.map((snap) => {
+        const mapped = mapSnapshotToOrder(snap.id, snap.data() as Record<string, unknown>);
+        ORDER_COLLECTION_BY_ID.set(mapped.orderId.toUpperCase(), "orders");
+        return mapped;
+      });
+      emitMerged();
     },
     (error) => {
       try {
@@ -793,6 +816,42 @@ export function subscribeToOrdersInFirestore(
       }
     }
   );
+
+  if (!options.isAdmin) {
+    return unsubPrimary;
+  }
+
+  const unsubIntakes = onSnapshot(
+    query(collection(db, "order_intakes"), limit(100)),
+    (snapshot) => {
+      guestIntakes = snapshot.docs.map((snap) => {
+        const mapped = mapSnapshotToOrder(snap.id, snap.data() as Record<string, unknown>);
+        if (!ORDER_COLLECTION_BY_ID.has(mapped.orderId.toUpperCase())) {
+          ORDER_COLLECTION_BY_ID.set(mapped.orderId.toUpperCase(), "order_intakes");
+        }
+        return mapped;
+      });
+      emitMerged();
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, "order_intakes");
+      } catch (structuredErr) {
+        if (onError) {
+          onError(
+            structuredErr instanceof Error
+              ? structuredErr
+              : new Error(String(structuredErr))
+          );
+        }
+      }
+    }
+  );
+
+  return () => {
+    unsubPrimary();
+    unsubIntakes();
+  };
 }
 
 export async function getOrderByIdFromFirestore(
@@ -800,14 +859,34 @@ export async function getOrderByIdFromFirestore(
 ): Promise<CustomerOrder | null> {
   const safeId = orderId.trim().toUpperCase().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 128);
   if (!safeId) return null;
-  const path = `orders/${safeId}`;
   try {
     const snap = await getDoc(doc(db, "orders", safeId));
-    if (!snap.exists()) return null;
-    return mapSnapshotToOrder(snap.id, snap.data() as Record<string, unknown>);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+    if (snap.exists()) {
+      ORDER_COLLECTION_BY_ID.set(safeId.toUpperCase(), "orders");
+      return mapSnapshotToOrder(snap.id, snap.data() as Record<string, unknown>);
+    }
+  } catch (err) {
+    if (!isStudioAdminEmail(auth.currentUser?.email)) {
+      handleFirestoreError(err, OperationType.GET, `orders/${safeId}`);
+    }
   }
+
+  if (isStudioAdminEmail(auth.currentUser?.email)) {
+    try {
+      const intakeSnap = await getDoc(doc(db, "order_intakes", safeId));
+      if (intakeSnap.exists()) {
+        ORDER_COLLECTION_BY_ID.set(safeId.toUpperCase(), "order_intakes");
+        return mapSnapshotToOrder(
+          intakeSnap.id,
+          intakeSnap.data() as Record<string, unknown>
+        );
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `order_intakes/${safeId}`);
+    }
+  }
+
+  return null;
 }
 
 export async function updateOrderStatusInFirestore(
@@ -816,8 +895,7 @@ export async function updateOrderStatusInFirestore(
   dispatchPatch?: { emailDispatchStatus?: EmailDispatchStatus; dispatchNote?: string }
 ): Promise<void> {
   const safeId = orderId.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 128);
-  if (!safeId) return;
-  const path = `orders/${safeId}`;
+  if (!safeId || !auth.currentUser) return;
   const patch: Record<string, unknown> = {
     status: VALID_ORDER_STATUSES.has(status) ? status : "Queued",
     updatedAt: serverTimestamp(),
@@ -832,8 +910,28 @@ export async function updateOrderStatusInFirestore(
     patch.dispatchNote = dispatchPatch.dispatchNote.trim().slice(0, 500);
   }
 
+  let targetCollection = ORDER_COLLECTION_BY_ID.get(safeId.toUpperCase());
+  if (!targetCollection) {
+    try {
+      const orderSnap = await getDoc(doc(db, "orders", safeId));
+      if (orderSnap.exists()) {
+        targetCollection = "orders";
+      } else if (isStudioAdminEmail(auth.currentUser.email)) {
+        const intakeSnap = await getDoc(doc(db, "order_intakes", safeId));
+        if (intakeSnap.exists()) {
+          targetCollection = "order_intakes";
+        }
+      }
+    } catch {
+      targetCollection = "orders";
+    }
+  }
+  if (!targetCollection) return;
+
+  const path = `${targetCollection}/${safeId}`;
   try {
-    await updateDoc(doc(db, "orders", safeId), patch);
+    await updateDoc(doc(db, targetCollection, safeId), patch);
+    ORDER_COLLECTION_BY_ID.set(safeId.toUpperCase(), targetCollection);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -841,12 +939,21 @@ export async function updateOrderStatusInFirestore(
 
 export async function deleteOrderFromFirestore(orderId: string): Promise<void> {
   const safeId = orderId.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 128);
-  if (!safeId) return;
-  const path = `orders/${safeId}`;
-  try {
-    await deleteDoc(doc(db, "orders", safeId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+  if (!safeId || !isStudioAdminEmail(auth.currentUser?.email)) return;
+
+  const knownCollection = ORDER_COLLECTION_BY_ID.get(safeId.toUpperCase());
+  const collectionsToDelete: Array<"orders" | "order_intakes"> = knownCollection
+    ? [knownCollection]
+    : ["orders", "order_intakes"];
+
+  for (const col of collectionsToDelete) {
+    try {
+      await deleteDoc(doc(db, col, safeId));
+    } catch (error) {
+      if (knownCollection) {
+        handleFirestoreError(error, OperationType.DELETE, `${col}/${safeId}`);
+      }
+    }
   }
 }
 

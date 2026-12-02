@@ -201,13 +201,15 @@
         "emailDispatchStatus": {
           "type": "string",
           "enum": [
+            "instagram_redirect",
+            "telegram_redirect",
             "smtp_sent",
             "resend_sent",
             "webhook_sent",
             "customer_gmail_sent",
             "queued_for_mail_client"
           ],
-          "description": "Email forwarding state for the order."
+          "description": "Social or dispatch channel state for the order."
         },
         "dispatchNote": {
           "type": "string",
@@ -230,6 +232,115 @@
         "attachmentUrls": {
           "type": "array",
           "description": "Bounded list of uploaded media URLs when stored on studio server (max 12)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orderId",
+        "ownerUid",
+        "customerName",
+        "customerEmail",
+        "taskTitle",
+        "editType",
+        "deliveryFormat",
+        "instructions",
+        "forwardTarget",
+        "emailDispatchStatus",
+        "status",
+        "attachmentSummaries",
+        "attachmentUrls",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GuestOrderIntake": {
+      "title": "GuestOrderIntake",
+      "description": "Write-only cross-device order submission intake readable and manageable strictly by verified studio admins.",
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "description": "Tracked studio order identifier (e.g. RDR-261202-915C).",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Submitting client session tag ('guest' or auth UID).",
+          "maxLength": 128
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "customerEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "taskTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "editType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "deliveryFormat": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "instructions": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "forwardTarget": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "emailDispatchStatus": {
+          "type": "string",
+          "enum": [
+            "instagram_redirect",
+            "telegram_redirect",
+            "smtp_sent",
+            "resend_sent",
+            "webhook_sent",
+            "customer_gmail_sent",
+            "queued_for_mail_client"
+          ]
+        },
+        "dispatchNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "Queued",
+            "In Progress",
+            "Completed"
+          ]
+        },
+        "attachmentSummaries": {
+          "type": "array"
+        },
+        "attachmentUrls": {
+          "type": "array"
         },
         "createdAt": {
           "type": "string",
@@ -295,6 +406,10 @@
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/CustomerOrder" },
       "description": "Customer editing orders accessible only to the submitting customer and verified studio admins."
+    },
+    "/order_intakes/{orderId}": {
+      "schema": { "$ref": "#/entities/GuestOrderIntake" },
+      "description": "Write-only guest order intake readable and manageable strictly by verified studio admins."
     },
     "/stats/{statId}": {
       "schema": { "$ref": "#/entities/StudioOrderStats" },
