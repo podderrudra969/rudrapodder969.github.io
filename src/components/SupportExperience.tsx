@@ -132,7 +132,7 @@ export const SupportExperience: React.FC<SupportExperienceProps> = ({
             Order Tracking &amp; Delivery
           </h3>
           <p className="text-xs sm:text-[13px] text-slate-600 dark:text-[#a1a1aa] leading-relaxed">
-            Every submitted project generates a persistent Order ID routed to podderrudra969@gmail.com with direct asset playback inside the studio timeline.
+            Every submitted project generates a persistent Order ID ready to send via Instagram or Telegram with direct asset playback inside the studio timeline.
           </p>
         </LiquidGlassSurface>
       </section>

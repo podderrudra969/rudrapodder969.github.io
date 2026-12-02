@@ -170,6 +170,8 @@ export type WSServerMessage =
 export type OrderStatus = "Queued" | "In Progress" | "Completed";
 
 export type EmailDispatchStatus =
+  | "instagram_redirect"
+  | "telegram_redirect"
   | "smtp_sent"
   | "resend_sent"
   | "webhook_sent"

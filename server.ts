@@ -7,7 +7,6 @@ import { WebSocketServer, WebSocket } from "ws";
 import multer from "multer";
 import { createServer as createViteServer } from "vite";
 import JSZip from "jszip";
-import { forwardCustomerOrderEmail, SUPPORT_FORWARD_EMAIL } from "./server/orderMailer.ts";
 import type {
   Collaborator,
   CustomDomain,
@@ -766,11 +765,6 @@ async function startServer() {
         broadcastAllRooms({ type: "asset:created", asset });
       }
 
-      const origin =
-        process.env.APP_URL && process.env.APP_URL !== "MY_APP_URL"
-          ? process.env.APP_URL.replace(/\/$/, "")
-          : `${req.protocol}://${req.get("host")}`;
-
       const order: CustomerOrder = {
         orderId,
         customerName: customerName.slice(0, 80),
@@ -779,19 +773,13 @@ async function startServer() {
         editType: editType.slice(0, 80),
         instructions: instructions.slice(0, 4000),
         deliveryFormat: deliveryFormat.slice(0, 80),
-        forwardTarget: SUPPORT_FORWARD_EMAIL,
+        forwardTarget: "https://ig.me/m/rudra_podder_",
         emailDispatchStatus: "queued_for_mail_client",
+        dispatchNote: `Order ${orderId} created. Choose Instagram (@rudra_podder_) or Telegram (@tech_rudra_07) to send your Order ID, video file, and full query.`,
         status: "Queued",
         attachments,
         createdAt: new Date().toISOString(),
       };
-
-      const dispatch = await forwardCustomerOrderEmail(order, origin, UPLOAD_DIR);
-      order.emailDispatchStatus = dispatch.status;
-      order.dispatchNote = dispatch.note;
-      if (dispatch.dispatchedAt) {
-        order.lastDispatchedAt = dispatch.dispatchedAt;
-      }
 
       db.orders.unshift(order);
       db.orderStats = {
@@ -809,25 +797,26 @@ async function startServer() {
     }
   });
 
-  // Re-trigger server-side email dispatch for an existing order
-  app.post("/api/orders/:orderId/resend", async (req, res) => {
+  // Update order social channel metadata
+  app.post("/api/orders/:orderId/resend", (req, res) => {
     const order = findOrderById(req.params.orderId);
     if (!order) {
       res.status(404).json({ error: "Order not found" });
       return;
     }
 
-    const origin =
-      process.env.APP_URL && process.env.APP_URL !== "MY_APP_URL"
-        ? process.env.APP_URL.replace(/\/$/, "")
-        : `${req.protocol}://${req.get("host")}`;
-
-    const dispatch = await forwardCustomerOrderEmail(order, origin, UPLOAD_DIR);
-    order.emailDispatchStatus = dispatch.status;
-    order.dispatchNote = dispatch.note;
-    if (dispatch.dispatchedAt) {
-      order.lastDispatchedAt = dispatch.dispatchedAt;
-    }
+    const channel = req.body?.channel === "telegram" ? "telegram" : "instagram";
+    order.forwardTarget =
+      channel === "telegram"
+        ? "https://t.me/tech_rudra_07"
+        : "https://ig.me/m/rudra_podder_";
+    order.emailDispatchStatus =
+      channel === "telegram" ? "telegram_redirect" : "instagram_redirect";
+    order.dispatchNote =
+      channel === "telegram"
+        ? `Order ${order.orderId} prepared for Telegram (@tech_rudra_07).`
+        : `Order ${order.orderId} prepared for Instagram (@rudra_podder_).`;
+    order.lastDispatchedAt = new Date().toISOString();
     saveDatabase();
 
     res.json({ order });

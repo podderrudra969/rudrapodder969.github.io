@@ -8,23 +8,14 @@ import type {
 import { apiUrl, getApiBaseOrigin, mediaUrl, staticUrl } from "../lib/api";
 import { copyToClipboard } from "../lib/clipboard";
 import {
-  clearWorkspaceAccessToken,
-  classifyFirebaseAuthError,
   deleteOrderFromFirestore,
   getOrderByIdFromFirestore,
-  getWorkspaceAccessToken,
   recordCompletedOrderInFirestoreStats,
-  requestWorkspaceAccessToken,
   subscribeToOrdersInFirestore,
   subscribeToOrderStatsInFirestore,
   updateOrderStatusInFirestore,
   type StudioOrderStats,
 } from "../lib/firebase";
-import {
-  GMAIL_DIRECT_ATTACHMENT_LIMIT_BYTES,
-  sendOrderViaCustomerGmail,
-  WorkspaceAuthError,
-} from "../lib/gmailForwarder";
 import { downloadStudioMedia } from "../lib/download";
 import { formatBytes } from "../lib/timecode";
 import { LiquidGlassSurface } from "@/components/ui/liquid-glass-surface";
@@ -32,20 +23,23 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   Film,
   Image as ImageIcon,
-  Mail,
+  Instagram,
   Music,
   Paperclip,
   Plus,
   Search,
   Send,
+  Share2,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
 
-const FORWARD_EMAIL = "podderrudra969@gmail.com";
+const INSTAGRAM_DM_URL = "https://ig.me/m/rudra_podder_";
+const TELEGRAM_DM_BASE_URL = "https://t.me/tech_rudra_07";
 const MAX_FILES_PER_ORDER = 12;
 const MAX_FILE_BYTES = 512 * 1024 * 1024;
 const LOCAL_ORDERS_KEY = "rudra_recent_orders_v1";
@@ -217,14 +211,12 @@ function mergeOrderLists(
 
 function formatDispatchLabel(status: EmailDispatchStatus): string {
   switch (status) {
-    case "customer_gmail_sent":
-      return `Sent via your Gmail to ${FORWARD_EMAIL}`;
-    case "resend_sent":
-    case "smtp_sent":
-    case "webhook_sent":
-      return `Forwarded to ${FORWARD_EMAIL}`;
+    case "instagram_redirect":
+      return "Sent via Instagram (@rudra_podder_)";
+    case "telegram_redirect":
+      return "Sent via Telegram (@tech_rudra_07)";
     default:
-      return `Ready to send via Gmail to ${FORWARD_EMAIL}`;
+      return "Ready for Instagram or Telegram";
   }
 }
 
@@ -300,8 +292,10 @@ function generateClientOrderId(): string {
   return `RDR-${yy}${mm}${dd}-${suffix}`;
 }
 
-function buildMailPayload(order: CustomerOrder) {
-  const origin = getApiBaseOrigin() || window.location.origin;
+function buildSocialOrderPayload(order: CustomerOrder) {
+  const origin =
+    getApiBaseOrigin() ||
+    (typeof window !== "undefined" ? window.location.origin : "");
   const attachments = Array.isArray(order.attachments) ? order.attachments : [];
   const mediaLines =
     attachments.length > 0
@@ -309,22 +303,21 @@ function buildMailPayload(order: CustomerOrder) {
           .map((a, idx) => {
             const sizeLabel = a.sizeBytes > 0 ? `, ${formatBytes(a.sizeBytes)}` : "";
             if (!a.url || a.url.startsWith("blob:") || a.url.startsWith("data:")) {
-              return `${idx + 1}. ${a.name} (${a.type.toUpperCase()}${sizeLabel})\n   Video/Media File: Attached via Mail/Share sheet (or attach from device before tapping Send).`;
+              return `${idx + 1}. ${a.name} (${a.type.toUpperCase()}${sizeLabel})\n   Video/Media File: Selected from device (attach directly or share via mobile app).`;
             }
             const fullUrl = a.url.startsWith("http") ? a.url : `${origin}${a.url}`;
             const downloadJoin = fullUrl.includes("?") ? "&" : "?";
             const downloadLink = `${fullUrl}${downloadJoin}download=1&filename=${encodeURIComponent(
               a.name
             )}`;
-            return `${idx + 1}. ${a.name} (${a.type.toUpperCase()}${sizeLabel})\n   Stream Video/File: ${fullUrl}\n   Direct Download: ${downloadLink}`;
+            return `${idx + 1}. ${a.name} (${a.type.toUpperCase()}${sizeLabel})\n   Stream Video/File: ${fullUrl}\n   Download Video/File: ${downloadLink}`;
           })
           .join("\n")
       : "No media files attached.";
 
-  const subject = `[Order ${order.orderId}] ${order.taskTitle} — ${order.customerName}`;
-  const body = [
-    `RUDRA EDITS — Customer Editing Order`,
-    `Forward To: ${FORWARD_EMAIL}`,
+  const title = `Order ${order.orderId} — ${order.taskTitle}`;
+  const message = [
+    `RUDRA EDITS — Editing Order`,
     `Order ID: ${order.orderId}`,
     `Task Title: ${order.taskTitle}`,
     `Customer Name: ${order.customerName}`,
@@ -332,21 +325,17 @@ function buildMailPayload(order: CustomerOrder) {
     `Editing Scope: ${order.editType}`,
     `Delivery Format: ${order.deliveryFormat}`,
     ``,
-    `Full Editing Query / Instructions:`,
+    `Full Editing Query:`,
     order.instructions,
     ``,
     `Video / Media Files (${attachments.length}):`,
     mediaLines,
   ].join("\n");
 
-  const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
-    FORWARD_EMAIL
-  )}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-  const mailtoUrl = `mailto:${FORWARD_EMAIL}?subject=${encodeURIComponent(
-    subject
-  )}&body=${encodeURIComponent(body)}`;
+  const instagramUrl = INSTAGRAM_DM_URL;
+  const telegramUrl = `${TELEGRAM_DM_BASE_URL}?text=${encodeURIComponent(message)}`;
 
-  return { subject, body, gmailUrl, mailtoUrl };
+  return { title, message, instagramUrl, telegramUrl };
 }
 
 function createLocalFallbackOrder(params: {
@@ -406,9 +395,9 @@ function createLocalFallbackOrder(params: {
     editType: params.editType,
     instructions: params.instructions,
     deliveryFormat: params.deliveryFormat,
-    forwardTarget: FORWARD_EMAIL,
+    forwardTarget: INSTAGRAM_DM_URL,
     emailDispatchStatus: "queued_for_mail_client",
-    dispatchNote: `Order ${orderId} saved. Confirm below to send your Order ID, full editing query, and attached file(s) directly from your Gmail to ${FORWARD_EMAIL}.`,
+    dispatchNote: `Order ${orderId} saved. Choose Instagram (@rudra_podder_) or Telegram (@tech_rudra_07) to send your Order ID, video file, and full query.`,
     status: "Queued",
     attachments,
     createdAt: now.toISOString(),
@@ -464,16 +453,12 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     return cached.find((o) => o.orderId.toUpperCase() === storedId) ?? null;
   });
   const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
+  const [copiedBriefOrderId, setCopiedBriefOrderId] = useState<string | null>(null);
   const [recentLocalFiles, setRecentLocalFiles] = useState<Record<string, File[]>>({});
-  const [gmailConfirmState, setGmailConfirmState] = useState<{
-    order: CustomerOrder;
-    files: File[];
-  } | null>(null);
-  const [gmailSendingStage, setGmailSendingStage] = useState<string | null>(null);
-  const [gmailSendError, setGmailSendError] = useState<string | null>(null);
-  const [gmailRedirectBanner, setGmailRedirectBanner] = useState<{
+  const [channelPopupOrder, setChannelPopupOrder] = useState<CustomerOrder | null>(null);
+  const [channelRedirectBanner, setChannelRedirectBanner] = useState<{
     orderId: string;
-    phase: "awaiting_confirmation" | "sent_gmail" | "opened" | "shared" | "needs_file_tap";
+    phase: "awaiting_choice" | "instagram" | "telegram" | "shared" | "copied";
     detail?: string;
   } | null>(null);
   const [deletingOrderIds, setDeletingOrderIds] = useState<Record<string, boolean>>({});
@@ -481,7 +466,6 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const receiptSectionRef = useRef<HTMLDivElement>(null);
-  const hiddenMailtoLinkRef = useRef<HTMLAnchorElement>(null);
   const autoDeleteTimersRef = useRef<Map<string, number>>(new Map());
   const deletedOrderIdsRef = useRef<Set<string>>(new Set());
   const prevFirestoreIdsRef = useRef<Set<string>>(new Set());
@@ -917,13 +901,10 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       created: CustomerOrder,
       serverStats?: StudioOrderStats
     ) => {
-      const sanitizedCreated: CustomerOrder =
-        created.emailDispatchStatus === "queued_for_mail_client"
-          ? {
-              ...created,
-              dispatchNote: `Order ${created.orderId} saved. Send your Order ID, full editing query, and attached file(s) directly to ${FORWARD_EMAIL} below (no sign-in required).`,
-            }
-          : created;
+      const sanitizedCreated: CustomerOrder = {
+        ...created,
+        dispatchNote: `Order ${created.orderId} confirmed. Choose Instagram or Telegram to send your Order ID, video file, and full query.`,
+      };
 
       if (serverStats) {
         mergeOrderStats(serverStats);
@@ -954,14 +935,11 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       setSearchQuery("");
       setLookupError(null);
 
-      setGmailSendError(null);
-      setGmailConfirmState({
-        order: sanitizedCreated,
-        files: submittedFiles,
-      });
-      setGmailRedirectBanner({
+      setChannelPopupOrder(sanitizedCreated);
+      setChannelRedirectBanner({
         orderId: sanitizedCreated.orderId,
-        phase: "awaiting_confirmation",
+        phase: "awaiting_choice",
+        detail: `Order ${sanitizedCreated.orderId} generated! Choose Instagram or Telegram in the popup to forward your Order ID, video file, and full query.`,
       });
       if (typeof window !== "undefined") {
         window.requestAnimationFrame(() => {
@@ -1158,104 +1136,99 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     });
   };
 
-  const openCustomerGmailConfirm = (order: CustomerOrder) => {
-    setGmailSendError(null);
-    setGmailSendingStage(null);
-    setGmailConfirmState({
-      order,
-      files: recentLocalFiles[order.orderId] || [],
+  const handleCopyFullOrderBrief = async (order: CustomerOrder) => {
+    const { message } = buildSocialOrderPayload(order);
+    await copyToClipboard(message);
+    setCopiedBriefOrderId(order.orderId);
+    setChannelRedirectBanner({
+      orderId: order.orderId,
+      phase: "copied",
+      detail: `Order ${order.orderId}, video link(s), and full query copied to clipboard.`,
     });
+    setTimeout(
+      () =>
+        setCopiedBriefOrderId((curr) => (curr === order.orderId ? null : curr)),
+      2200
+    );
   };
 
-  const handleConfirmCustomerGmailSend = async () => {
-    if (!gmailConfirmState || gmailSendingStage) return;
-    const { order, files } = gmailConfirmState;
-    setGmailSendError(null);
-    setGmailSendingStage("Checking your Gmail & Google Drive permission...");
+  const handleSelectChannelRedirect = (
+    order: CustomerOrder,
+    channel: "instagram" | "telegram"
+  ) => {
+    const { message } = buildSocialOrderPayload(order);
+    void copyToClipboard(message);
 
-    try {
-      let token = getWorkspaceAccessToken();
-      if (!token) {
-        token = await requestWorkspaceAccessToken();
-      }
+    const nextStatus: EmailDispatchStatus =
+      channel === "telegram" ? "telegram_redirect" : "instagram_redirect";
+    const dispatchedAt = new Date().toISOString();
+    const detail =
+      channel === "telegram"
+        ? `Redirected to Telegram (@tech_rudra_07) with Order ${order.orderId}, video link(s), and full query pre-filled.`
+        : `Redirected to Instagram (@rudra_podder_) and copied Order ${order.orderId}, video link(s), and full query to clipboard — paste & send in chat!`;
 
-      let result;
-      try {
-        result = await sendOrderViaCustomerGmail({
-          accessToken: token,
-          order,
-          files,
-          recipientEmail: FORWARD_EMAIL,
-          onStageChange: setGmailSendingStage,
-        });
-      } catch (err) {
-        if (err instanceof WorkspaceAuthError) {
-          clearWorkspaceAccessToken();
-          setGmailSendingStage("Requesting fresh Gmail & Drive approval...");
-          const freshToken = await requestWorkspaceAccessToken(true);
-          result = await sendOrderViaCustomerGmail({
-            accessToken: freshToken,
-            order,
-            files,
-            recipientEmail: FORWARD_EMAIL,
-            onStageChange: setGmailSendingStage,
-          });
-        } else {
-          throw err;
-        }
-      }
+    const updatedOrder: CustomerOrder = normalizeOrder({
+      ...order,
+      forwardTarget: channel === "telegram" ? TELEGRAM_DM_BASE_URL : INSTAGRAM_DM_URL,
+      emailDispatchStatus: nextStatus,
+      dispatchNote: detail,
+      lastDispatchedAt: dispatchedAt,
+    });
 
-      const attachedNames = result.directlyAttachedFiles;
-      const driveNames = result.driveSharedFiles.map((d) => d.fileName);
-      let dispatchNote = `Sent directly from your Gmail to ${FORWARD_EMAIL} with Order ID and full editing query.`;
-      if (attachedNames.length > 0 && driveNames.length > 0) {
-        dispatchNote = `Sent from your Gmail to ${FORWARD_EMAIL} with attached media (${attachedNames.join(", ")}) and Google Drive link(s) (${driveNames.join(", ")}).`;
-      } else if (attachedNames.length > 0) {
-        dispatchNote = `Sent from your Gmail to ${FORWARD_EMAIL} with attached file(s): ${attachedNames.join(", ")}.`;
-      } else if (driveNames.length > 0) {
-        dispatchNote = `Sent from your Gmail to ${FORWARD_EMAIL} with shared Google Drive video link(s): ${driveNames.join(", ")}.`;
-      }
-
-      const dispatchedAt = new Date().toISOString();
-      const updatedAttachments = order.attachments.map((att, idx) => {
-        const nextUrl = result.updatedAttachmentUrls[idx];
-        return nextUrl ? { ...att, url: nextUrl } : att;
-      });
-      const updatedOrder: CustomerOrder = normalizeOrder({
-        ...order,
-        attachments: updatedAttachments,
-        emailDispatchStatus: "customer_gmail_sent",
-        dispatchNote,
-        lastDispatchedAt: dispatchedAt,
-      });
-
-      setOrders((prev) => {
-        const next = prev.map((o) =>
-          o.orderId === updatedOrder.orderId ? updatedOrder : o
-        );
-        persistCachedOrders(next, updatedOrder.orderId);
-        return next;
-      });
-      setLatestOrder((prev) =>
-        prev && prev.orderId === updatedOrder.orderId ? updatedOrder : prev
+    setOrders((prev) => {
+      const next = prev.map((o) =>
+        o.orderId === updatedOrder.orderId ? updatedOrder : o
       );
-      setGmailConfirmState(null);
-      setGmailRedirectBanner({
-        orderId: updatedOrder.orderId,
-        phase: "sent_gmail",
-        detail: dispatchNote,
+      persistCachedOrders(next, updatedOrder.orderId);
+      return next;
+    });
+    setLatestOrder((prev) =>
+      prev && prev.orderId === updatedOrder.orderId ? updatedOrder : prev
+    );
+    setChannelPopupOrder(null);
+    setChannelRedirectBanner({
+      orderId: updatedOrder.orderId,
+      phase: channel,
+      detail,
+    });
+
+    void fetch(apiUrl(`/api/orders/${encodeURIComponent(order.orderId)}/resend`), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ channel }),
+    }).catch(() => null);
+  };
+
+  const handleNativeShareOrderFiles = async (order: CustomerOrder) => {
+    const localFiles = recentLocalFiles[order.orderId] || [];
+    if (
+      localFiles.length === 0 ||
+      typeof navigator === "undefined" ||
+      typeof navigator.share !== "function" ||
+      typeof navigator.canShare !== "function" ||
+      !navigator.canShare({ files: localFiles })
+    ) {
+      return;
+    }
+
+    const { title, message } = buildSocialOrderPayload(order);
+    void copyToClipboard(message);
+    try {
+      await navigator.share({
+        files: localFiles,
+        title,
+        text: message,
+      });
+      setChannelPopupOrder(null);
+      setChannelRedirectBanner({
+        orderId: order.orderId,
+        phase: "shared",
+        detail: `Shared video file(s), Order ${order.orderId}, and full query using your device share sheet.`,
       });
     } catch (err) {
-      const classified = classifyFirebaseAuthError(err);
-      setGmailSendError(
-        classified.isPopupClosed || classified.isPopupBlocked
-          ? classified.message
-          : err instanceof Error
-            ? err.message
-            : "Unable to send order via Gmail right now."
-      );
-    } finally {
-      setGmailSendingStage(null);
+      if (err instanceof Error && err.name === "AbortError") {
+        return;
+      }
     }
   };
 
@@ -1302,16 +1275,17 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                 Submit Editing Task &amp; Order Dispatch
               </h1>
               <p className="text-sm text-slate-600 dark:text-[#a1a1aa] mt-1.5 max-w-2xl">
-                Attach raw videos or photos, receive a unique Order ID immediately, and forward your task straight to{" "}
-                <span className="font-mono text-slate-900 dark:text-[#f5f5f7]">{FORWARD_EMAIL}</span>.
+                Attach raw videos or photos, receive a unique Order ID immediately, and redirect straight to{" "}
+                <span className="font-mono text-slate-900 dark:text-[#f5f5f7]">Instagram</span> or{" "}
+                <span className="font-mono text-slate-900 dark:text-[#f5f5f7]">Telegram</span> with your Order ID, video file, and full query.
               </p>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-2 gap-6 sm:gap-10 shrink-0">
               <div>
-                <p className="text-xs text-slate-600 dark:text-[#a1a1aa]">Dispatch Target</p>
+                <p className="text-xs text-slate-600 dark:text-[#a1a1aa]">Send Channels</p>
                 <p className="font-mono text-xs sm:text-sm font-semibold mt-0.5 text-slate-900 dark:text-[#f5f5f7]">
-                  {FORWARD_EMAIL}
+                  @rudra_podder_ · @tech_rudra_07
                 </p>
               </div>
               <div>
@@ -1609,7 +1583,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                     New Customer Task
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-[#a1a1aa] mt-0.5">
-                    Generates a tracked Order ID and forwards media to {FORWARD_EMAIL}
+                    Generates a tracked Order ID and opens Instagram &amp; Telegram send options
                   </p>
                 </div>
               </div>
@@ -1860,15 +1834,6 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
 
           {/* Right: Order Confirmation Receipt + Tracked Queue */}
           <div ref={receiptSectionRef} className="lg:col-span-6 space-y-6">
-            <a
-              ref={hiddenMailtoLinkRef}
-              href="mailto:"
-              className="sr-only"
-              aria-hidden="true"
-              tabIndex={-1}
-            >
-              Open Mail App
-            </a>
             {latestOrder && (
               <LiquidGlassSurface
                 radiusClass="rounded-[24px]"
@@ -1908,32 +1873,28 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                   </span>
                 </div>
 
-                {gmailRedirectBanner &&
-                  gmailRedirectBanner.orderId === latestOrder.orderId && (
+                {channelRedirectBanner &&
+                  channelRedirectBanner.orderId === latestOrder.orderId && (
                     <div
                       role="status"
                       className={`rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 ${
-                        gmailRedirectBanner.phase === "sent_gmail"
+                        channelRedirectBanner.phase === "instagram" ||
+                        channelRedirectBanner.phase === "telegram" ||
+                        channelRedirectBanner.phase === "shared"
                           ? "bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300"
                           : "bg-primary/10 dark:bg-primary/15 text-primary"
                       }`}
                     >
-                      {gmailRedirectBanner.phase === "sent_gmail" ? (
+                      {channelRedirectBanner.phase === "instagram" ||
+                      channelRedirectBanner.phase === "telegram" ||
+                      channelRedirectBanner.phase === "shared" ? (
                         <Check className="h-3.5 w-3.5 shrink-0" />
                       ) : (
-                        <Mail className="h-3.5 w-3.5 shrink-0" />
+                        <Send className="h-3.5 w-3.5 shrink-0" />
                       )}
                       <span>
-                        {gmailRedirectBanner.phase === "sent_gmail"
-                          ? gmailRedirectBanner.detail ||
-                            `Order ${latestOrder.orderId}, full query, and attached file(s) sent to ${FORWARD_EMAIL}.`
-                          : gmailRedirectBanner.phase === "awaiting_confirmation"
-                            ? `Order ${latestOrder.orderId} confirmed — confirm in the dialog or tap below to send your Order ID, full query, and attached video directly to ${FORWARD_EMAIL} (no sign-in required).`
-                            : gmailRedirectBanner.phase === "shared"
-                              ? `Mail share sheet opened for Order ${latestOrder.orderId} with your video file(s) and full editing query.`
-                              : gmailRedirectBanner.phase === "needs_file_tap"
-                                ? `Tap "Send Video + Brief to Gmail App" below to attach your video file directly to Gmail.`
-                                : `Mail app opened for Order ${latestOrder.orderId} with your Order ID and full editing query.`}
+                        {channelRedirectBanner.detail ||
+                          `Order ${latestOrder.orderId} confirmed — choose Instagram or Telegram below.`}
                       </span>
                     </div>
                   )}
@@ -2007,86 +1968,68 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                   )}
 
                 {(() => {
-                  const { subject, body, gmailUrl, mailtoUrl } = buildMailPayload(latestOrder);
+                  const { instagramUrl, telegramUrl } =
+                    buildSocialOrderPayload(latestOrder);
                   const playableAttachments = latestOrder.attachments.filter((a) =>
                     Boolean(a.url)
                   );
                   const localFiles = recentLocalFiles[latestOrder.orderId] || [];
-                  const canShareFilesToGmail =
+                  const canShareLocalFiles =
                     localFiles.length > 0 &&
                     typeof navigator !== "undefined" &&
                     typeof navigator.share === "function" &&
                     typeof navigator.canShare === "function" &&
                     navigator.canShare({ files: localFiles });
 
-                  const handleShareFilesToGmail = async () => {
-                    try {
-                      await navigator.share({
-                        files: localFiles,
-                        title: subject,
-                        text: body,
-                      });
-                      setGmailRedirectBanner({
-                        orderId: latestOrder.orderId,
-                        phase: "shared",
-                      });
-                    } catch (err) {
-                      if (err instanceof Error && err.name === "AbortError") {
-                        return;
-                      }
-                      hiddenMailtoLinkRef.current?.setAttribute("href", mailtoUrl);
-                      hiddenMailtoLinkRef.current?.click();
-                    }
-                  };
-
                   return (
                     <div className="flex flex-wrap gap-2.5">
-                      {canShareFilesToGmail ? (
-                        <button
-                          type="button"
-                          onClick={handleShareFilesToGmail}
-                          className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-primary-foreground shadow-[0_4px_14px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors cursor-pointer"
-                        >
-                          <Paperclip className="h-3.5 w-3.5" />
-                          <span>Send Video + Brief to Gmail App</span>
-                        </button>
-                      ) : (
-                        <a
-                          href={mailtoUrl}
-                          className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-primary-foreground shadow-[0_4px_14px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors"
-                        >
-                          <Mail className="h-3.5 w-3.5" />
-                          <span>Open Mail / Gmail App</span>
-                        </a>
-                      )}
-
-                      {canShareFilesToGmail && (
-                        <a
-                          href={mailtoUrl}
-                          className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors"
-                        >
-                          <Mail className="h-3.5 w-3.5" />
-                          <span>Open Mail App</span>
-                        </a>
-                      )}
-
                       <a
-                        href={gmailUrl}
+                        href={instagramUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors"
+                        onClick={() =>
+                          handleSelectChannelRedirect(latestOrder, "instagram")
+                        }
+                        className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#E1306C] to-[#C13584] px-4 py-2.5 text-xs font-semibold text-white shadow-[0_4px_14px_-4px_rgba(225,48,108,0.5)] hover:opacity-95 transition-opacity"
                       >
-                        <span>Gmail Web</span>
+                        <Instagram className="h-3.5 w-3.5" />
+                        <span>1. Instagram (@rudra_podder_)</span>
+                        <ExternalLink className="h-3 w-3 opacity-80" />
                       </a>
 
-                      {currentUserUid && (
+                      <a
+                        href={telegramUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() =>
+                          handleSelectChannelRedirect(latestOrder, "telegram")
+                        }
+                        className="inline-flex items-center gap-2 rounded-xl bg-[#229ED9] px-4 py-2.5 text-xs font-semibold text-white shadow-[0_4px_14px_-4px_rgba(34,158,217,0.5)] hover:bg-[#1d8ec4] transition-colors"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        <span>2. Telegram (@tech_rudra_07)</span>
+                        <ExternalLink className="h-3 w-3 opacity-80" />
+                      </a>
+
+                      <button
+                        type="button"
+                        onClick={() => setChannelPopupOrder(latestOrder)}
+                        className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors cursor-pointer"
+                      >
+                        <Share2 className="h-3.5 w-3.5" />
+                        <span>Open Send Popup</span>
+                      </button>
+
+                      {canShareLocalFiles && (
                         <button
                           type="button"
-                          onClick={() => openCustomerGmailConfirm(latestOrder)}
+                          onClick={() =>
+                            void handleNativeShareOrderFiles(latestOrder)
+                          }
                           className="inline-flex items-center gap-2 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] shadow-[inset_0_0.5px_0_rgba(255,255,255,0.85)] dark:shadow-[inset_0_0.5px_0_rgba(255,255,255,0.1)] transition-colors cursor-pointer"
                         >
-                          <Send className="h-3.5 w-3.5" />
-                          <span>Send via Google API</span>
+                          <Paperclip className="h-3.5 w-3.5" />
+                          <span>Share Video File</span>
                         </button>
                       )}
 
@@ -2118,7 +2061,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                     Customer Order Queue
                   </h2>
                   <p className="text-xs text-slate-600 dark:text-[#a1a1aa]">
-                    Track submitted tasks by Order ID or forward media to {FORWARD_EMAIL}
+                    Track submitted tasks by Order ID or send via Instagram (@rudra_podder_) / Telegram (@tech_rudra_07)
                   </p>
                 </div>
                 <form
@@ -2193,7 +2136,8 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
               ) : (
                 <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
                   {filteredOrders.map((order) => {
-                    const { gmailUrl } = buildMailPayload(order);
+                    const { instagramUrl, telegramUrl } =
+                      buildSocialOrderPayload(order);
                     const isSelectedReceipt = latestOrder?.orderId === order.orderId;
                     return (
                       <div
@@ -2307,19 +2251,28 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
                               {formatDispatchLabel(order.emailDispatchStatus)}
                             </span>
                             <a
-                              href={buildMailPayload(order).mailtoUrl}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
-                            >
-                              <Mail className="h-3 w-3" />
-                              <span>Mail App</span>
-                            </a>
-                            <a
-                              href={gmailUrl}
+                              href={instagramUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-950 dark:text-[#a1a1aa] dark:hover:text-white hover:underline"
+                              onClick={() =>
+                                handleSelectChannelRedirect(order, "instagram")
+                              }
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-[#E1306C] hover:underline"
                             >
-                              <span>Gmail Web</span>
+                              <Instagram className="h-3 w-3" />
+                              <span>Instagram</span>
+                            </a>
+                            <a
+                              href={telegramUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={() =>
+                                handleSelectChannelRedirect(order, "telegram")
+                              }
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-[#229ED9] hover:underline"
+                            >
+                              <Send className="h-3 w-3" />
+                              <span>Telegram</span>
                             </a>
                           </div>
 
@@ -2348,215 +2301,249 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         </div>
       </div>
 
-      {/* Mandatory User Confirmation Dialog for Customer-Side Gmail + Drive Dispatch */}
-      {gmailConfirmState && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="gmail-forward-dialog-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 dark:bg-black/65 backdrop-blur-md p-4"
-          onClick={() => {
-            if (!gmailSendingStage) setGmailConfirmState(null);
-          }}
-        >
+      {/* 2-Option Order Forwarding Popup Menu (1st Instagram · 2nd Telegram) */}
+      {channelPopupOrder && (() => {
+        const { instagramUrl, telegramUrl } =
+          buildSocialOrderPayload(channelPopupOrder);
+        const localFiles = recentLocalFiles[channelPopupOrder.orderId] || [];
+        const canShareLocalFiles =
+          localFiles.length > 0 &&
+          typeof navigator !== "undefined" &&
+          typeof navigator.share === "function" &&
+          typeof navigator.canShare === "function" &&
+          navigator.canShare({ files: localFiles });
+
+        return (
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-[24px] bg-white/[0.9] dark:bg-[rgba(20,22,28,0.88)] backdrop-blur-[44px] backdrop-saturate-[180%] text-slate-900 dark:text-[#f5f5f7] p-6 sm:p-7 shadow-[0_24px_60px_-16px_rgba(15,23,42,0.22),inset_0_0.5px_0_rgba(255,255,255,0.98),inset_0_0_0_0.5px_rgba(15,23,42,0.08)] dark:shadow-[0_28px_70px_-16px_rgba(0,0,0,0.78),inset_0_0.5px_0_rgba(255,255,255,0.16),inset_0_0_0_0.5px_rgba(255,255,255,0.08)] space-y-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="order-channel-popup-title"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 dark:bg-black/70 backdrop-blur-md p-4"
+            onClick={() => setChannelPopupOrder(null)}
           >
-            <div className="flex items-start justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <div className="h-10 w-10 rounded-xl bg-primary/15 flex items-center justify-center shrink-0">
-                  <Mail className="h-5 w-5 text-primary" />
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg rounded-[26px] bg-white/[0.94] dark:bg-[rgba(20,22,28,0.92)] backdrop-blur-[44px] backdrop-saturate-[180%] text-slate-900 dark:text-[#f5f5f7] p-6 sm:p-7 shadow-[0_24px_60px_-16px_rgba(15,23,42,0.28),inset_0_0.5px_0_rgba(255,255,255,0.98),inset_0_0_0_0.5px_rgba(15,23,42,0.08)] dark:shadow-[0_28px_70px_-16px_rgba(0,0,0,0.82),inset_0_0.5px_0_rgba(255,255,255,0.16),inset_0_0_0_0.5px_rgba(255,255,255,0.08)] space-y-5"
+            >
+              <div className="flex items-start justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="h-10 w-10 rounded-xl bg-emerald-500/15 flex items-center justify-center shrink-0">
+                    <Check className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+                  </div>
+                  <div>
+                    <h2
+                      id="order-channel-popup-title"
+                      className="font-display text-lg font-semibold text-slate-900 dark:text-[#f5f5f7]"
+                    >
+                      Order Confirmed · Choose App to Send
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-[#a1a1aa]">
+                      Select Instagram or Telegram to redirect with your Order ID, video file, and full query.
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h2
-                    id="gmail-forward-dialog-title"
-                    className="font-display text-lg font-semibold text-slate-900 dark:text-[#f5f5f7]"
-                  >
-                    Confirm Gmail Order Dispatch
-                  </h2>
-                  <p className="text-xs text-slate-600 dark:text-[#a1a1aa]">
-                    Sends directly from your Gmail to{" "}
-                    <span className="font-mono text-slate-900 dark:text-[#f5f5f7]">
-                      {FORWARD_EMAIL}
+
+                <button
+                  type="button"
+                  onClick={() => setChannelPopupOrder(null)}
+                  aria-label="Close channel popup"
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-900/[0.05] hover:bg-slate-900/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-600 dark:text-[#a1a1aa] cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Order ID + Full Query + Video Preview */}
+              <div className="rounded-2xl bg-slate-900/[0.045] dark:bg-white/[0.05] p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-slate-600 dark:text-[#a1a1aa]">Order ID</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-sm font-bold text-primary">
+                      {channelPopupOrder.orderId}
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyOrderId(channelPopupOrder.orderId)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-white/80 hover:bg-white dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-2 py-1 text-[11px] font-medium text-slate-800 dark:text-[#f5f5f7] cursor-pointer"
+                    >
+                      {copiedOrderId === channelPopupOrder.orderId ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-500" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-slate-600 dark:text-[#a1a1aa]">Task Title</span>
+                  <span className="font-medium text-slate-900 dark:text-[#f5f5f7] truncate max-w-[260px]">
+                    {channelPopupOrder.taskTitle}
+                  </span>
+                </div>
+
+                <div className="pt-1.5 border-t border-slate-900/[0.07] dark:border-white/[0.08] space-y-1">
+                  <p className="text-slate-600 dark:text-[#a1a1aa] font-medium">
+                    Full Editing Query
+                  </p>
+                  <p className="text-slate-800 dark:text-[#e5e5ea] whitespace-pre-wrap max-h-24 overflow-y-auto leading-relaxed">
+                    {channelPopupOrder.instructions}
                   </p>
                 </div>
-              </div>
 
-              <button
-                type="button"
-                disabled={Boolean(gmailSendingStage)}
-                onClick={() => setGmailConfirmState(null)}
-                aria-label="Cancel Gmail dispatch"
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-900/[0.05] hover:bg-slate-900/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-600 dark:text-[#a1a1aa] cursor-pointer disabled:opacity-50"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="rounded-2xl bg-slate-900/[0.045] dark:bg-white/[0.05] p-4 space-y-2.5 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-slate-600 dark:text-[#a1a1aa]">Order ID</span>
-                <span className="font-mono font-bold text-primary">
-                  {gmailConfirmState.order.orderId}
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-slate-600 dark:text-[#a1a1aa]">Recipient</span>
-                <span className="font-mono font-medium text-slate-900 dark:text-[#f5f5f7]">
-                  {FORWARD_EMAIL}
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-slate-600 dark:text-[#a1a1aa]">Task Title</span>
-                <span className="font-medium text-slate-900 dark:text-[#f5f5f7] truncate max-w-[260px]">
-                  {gmailConfirmState.order.taskTitle}
-                </span>
-              </div>
-              <div className="pt-1 border-t border-slate-900/[0.07] dark:border-white/[0.08] space-y-1">
-                <p className="text-slate-600 dark:text-[#a1a1aa] font-medium">
-                  Full Editing Query
-                </p>
-                <p className="text-slate-800 dark:text-[#e5e5ea] whitespace-pre-wrap max-h-24 overflow-y-auto leading-relaxed">
-                  {gmailConfirmState.order.instructions}
-                </p>
-              </div>
-              <div className="pt-1 border-t border-slate-900/[0.07] dark:border-white/[0.08] space-y-1.5">
-                <p className="text-slate-600 dark:text-[#a1a1aa] font-medium">
-                  Attached Media ({gmailConfirmState.files.length} file
-                  {gmailConfirmState.files.length === 1 ? "" : "s"})
-                </p>
-                {gmailConfirmState.files.length > 0 ? (
-                  <>
-                    <ul className="space-y-1 max-h-28 overflow-y-auto">
-                      {gmailConfirmState.files.map((file, idx) => (
+                <div className="pt-1.5 border-t border-slate-900/[0.07] dark:border-white/[0.08] space-y-1.5">
+                  <p className="text-slate-600 dark:text-[#a1a1aa] font-medium">
+                    Video / Media Files ({channelPopupOrder.attachments.length})
+                  </p>
+                  {channelPopupOrder.attachments.length > 0 ? (
+                    <ul className="space-y-1 max-h-24 overflow-y-auto">
+                      {channelPopupOrder.attachments.map((att) => (
                         <li
-                          key={`${file.name}-${file.size}-${idx}`}
+                          key={att.id}
                           className="flex items-center justify-between gap-2 font-mono text-[11px] text-slate-800 dark:text-[#f5f5f7]"
                         >
-                          <span className="truncate">{file.name}</span>
+                          <span className="flex items-center gap-1.5 min-w-0 truncate">
+                            {att.type === "video" ? (
+                              <Film className="h-3 w-3 text-primary shrink-0" />
+                            ) : att.type === "audio" ? (
+                              <Music className="h-3 w-3 text-primary shrink-0" />
+                            ) : (
+                              <ImageIcon className="h-3 w-3 text-primary shrink-0" />
+                            )}
+                            <span className="truncate">{att.name}</span>
+                          </span>
                           <span className="text-slate-500 dark:text-[#a1a1aa] shrink-0">
-                            {formatBytes(file.size)}
+                            {att.sizeBytes > 0 ? formatBytes(att.sizeBytes) : att.type.toUpperCase()}
                           </span>
                         </li>
                       ))}
                     </ul>
+                  ) : (
                     <p className="text-[11px] text-slate-600 dark:text-[#a1a1aa]">
-                      {gmailConfirmState.files.reduce((sum, f) => sum + f.size, 0) <=
-                      GMAIL_DIRECT_ATTACHMENT_LIMIT_BYTES
-                        ? "Files up to 18 MB attach directly inside your Gmail message."
-                        : "Larger videos (>18 MB) upload to your Google Drive, grant read access to podderrudra969@gmail.com, and link inside the email."}
+                      No video files attached — your Order ID and full query will be included.
                     </p>
-                  </>
-                ) : (
-                  <p className="text-[11px] text-slate-600 dark:text-[#a1a1aa]">
-                    Sends your Order ID, full editing query, and any saved media links.
-                  </p>
-                )}
+                  )}
+                </div>
               </div>
-            </div>
 
-            {gmailSendingStage && (
-              <div
-                role="status"
-                className="rounded-xl bg-primary/10 dark:bg-primary/15 px-3.5 py-2.5 text-xs font-medium text-primary"
-              >
-                {gmailSendingStage}
-              </div>
-            )}
-
-            {gmailSendError && (
-              <p
-                role="alert"
-                className="rounded-xl bg-red-500/10 dark:bg-red-500/15 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:text-red-300"
-              >
-                {gmailSendError}
-              </p>
-            )}
-
-            <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap sm:justify-end gap-2.5 pt-1">
-              <button
-                type="button"
-                disabled={Boolean(gmailSendingStage)}
-                onClick={() => setGmailConfirmState(null)}
-                className="rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-4 py-2.5 text-xs font-medium text-slate-800 dark:text-[#e5e5ea] transition-colors cursor-pointer disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              {gmailConfirmState.files.length > 0 &&
-              typeof navigator !== "undefined" &&
-              typeof navigator.share === "function" &&
-              typeof navigator.canShare === "function" &&
-              navigator.canShare({ files: gmailConfirmState.files }) ? (
-                <button
-                  type="button"
-                  disabled={Boolean(gmailSendingStage)}
-                  onClick={() => {
-                    const targetOrder = gmailConfirmState.order;
-                    const targetFiles = gmailConfirmState.files;
-                    const { subject, body, mailtoUrl } = buildMailPayload(targetOrder);
-                    void navigator
-                      .share({
-                        files: targetFiles,
-                        title: subject,
-                        text: body,
-                      })
-                      .then(() => {
-                        setGmailConfirmState(null);
-                        setGmailRedirectBanner({
-                          orderId: targetOrder.orderId,
-                          phase: "shared",
-                        });
-                      })
-                      .catch((err) => {
-                        if (err instanceof Error && err.name === "AbortError") {
-                          return;
-                        }
-                        hiddenMailtoLinkRef.current?.setAttribute("href", mailtoUrl);
-                        hiddenMailtoLinkRef.current?.click();
-                      });
-                  }}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-xs font-semibold text-primary-foreground shadow-[0_6px_18px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  <Paperclip className="h-3.5 w-3.5" />
-                  <span>Send Video + Brief to Gmail App</span>
-                </button>
-              ) : (
+              {/* 2 Primary Redirect Options: 1st INSTAGRAM, 2nd Telegram */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <a
-                  href={buildMailPayload(gmailConfirmState.order).mailtoUrl}
-                  onClick={() => {
-                    setGmailConfirmState(null);
-                    setGmailRedirectBanner({
-                      orderId: gmailConfirmState.order.orderId,
-                      phase: "opened",
-                    });
-                  }}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-xs font-semibold text-primary-foreground shadow-[0_6px_18px_-4px_rgba(225,29,72,0.5)] hover:bg-primary/90 transition-colors"
+                  href={instagramUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() =>
+                    handleSelectChannelRedirect(channelPopupOrder, "instagram")
+                  }
+                  className="group flex items-center justify-between gap-3 rounded-2xl bg-gradient-to-br from-[#F58529] via-[#DD2A7B] to-[#8134AF] p-4 text-white shadow-[0_10px_26px_-8px_rgba(221,42,123,0.65)] hover:opacity-95 transition-opacity"
                 >
-                  <Mail className="h-3.5 w-3.5" />
-                  <span>Open Mail / Gmail App</span>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/20 shrink-0">
+                      <Instagram className="h-5 w-5 text-white" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-mono uppercase tracking-wider text-white/85">
+                        Option 01
+                      </p>
+                      <p className="font-display text-sm font-bold truncate">
+                        INSTAGRAM
+                      </p>
+                      <p className="text-[11px] text-white/85 truncate">
+                        @rudra_podder_
+                      </p>
+                    </div>
+                  </div>
+                  <ExternalLink className="h-4 w-4 text-white/90 shrink-0 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                 </a>
-              )}
-              {currentUserUid && (
+
+                <a
+                  href={telegramUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() =>
+                    handleSelectChannelRedirect(channelPopupOrder, "telegram")
+                  }
+                  className="group flex items-center justify-between gap-3 rounded-2xl bg-gradient-to-br from-[#2AABEE] to-[#229ED9] p-4 text-white shadow-[0_10px_26px_-8px_rgba(34,158,217,0.65)] hover:opacity-95 transition-opacity"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/20 shrink-0">
+                      <Send className="h-5 w-5 text-white" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-mono uppercase tracking-wider text-white/85">
+                        Option 02
+                      </p>
+                      <p className="font-display text-sm font-bold truncate">
+                        Telegram
+                      </p>
+                      <p className="text-[11px] text-white/85 truncate">
+                        @tech_rudra_07
+                      </p>
+                    </div>
+                  </div>
+                  <ExternalLink className="h-4 w-4 text-white/90 shrink-0 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+                </a>
+              </div>
+
+              <p className="text-[11px] text-slate-600 dark:text-[#a1a1aa] leading-relaxed">
+                Telegram pre-fills your Order ID, full query, and video file link automatically. Clicking Instagram automatically copies your complete order details + video file link so you can paste directly into <span className="font-mono text-slate-900 dark:text-[#f5f5f7]">@rudra_podder_</span>.
+              </p>
+
+              {/* Extra helper actions */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-900/[0.08] dark:border-white/[0.08]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopyFullOrderBrief(channelPopupOrder)
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-3 py-2 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] transition-colors cursor-pointer"
+                  >
+                    {copiedBriefOrderId === channelPopupOrder.orderId ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-500" />
+                        <span>Copied Order Brief + Video Link</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>Copy Order Brief &amp; Video Link</span>
+                      </>
+                    )}
+                  </button>
+
+                  {canShareLocalFiles && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleNativeShareOrderFiles(channelPopupOrder)
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900/[0.06] hover:bg-slate-900/[0.11] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] px-3 py-2 text-xs font-medium text-slate-900 dark:text-[#f5f5f7] transition-colors cursor-pointer"
+                    >
+                      <Share2 className="h-3.5 w-3.5" />
+                      <span>Share Raw Video File</span>
+                    </button>
+                  )}
+                </div>
+
                 <button
                   type="button"
-                  disabled={Boolean(gmailSendingStage)}
-                  onClick={handleConfirmCustomerGmailSend}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-100 px-4 py-2.5 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                  onClick={() => setChannelPopupOrder(null)}
+                  className="rounded-xl px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-950 dark:text-[#a1a1aa] dark:hover:text-white cursor-pointer"
                 >
-                  <Send className="h-3.5 w-3.5" />
-                  <span>
-                    {gmailSendingStage
-                      ? "Sending..."
-                      : "Send via Google Account"}
-                  </span>
+                  Done
                 </button>
-              )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </main>
   );
 };
