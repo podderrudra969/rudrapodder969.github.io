@@ -30,7 +30,7 @@ jobs:
         id: pages
         uses: actions/configure-pages@v5
         with:
-          enablement: false
+          enablement: true
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps
@@ -39,10 +39,13 @@ jobs:
         env:
           PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
           REPO_NAME: ${{ github.event.repository.name }}
+          REPO_OWNER: ${{ github.repository_owner }}
         run: |
+          LOWER_REPO=$(echo "$REPO_NAME" | tr '[:upper:]' '[:lower:]')
+          LOWER_OWNER_SITE=$(echo "${REPO_OWNER}.github.io" | tr '[:upper:]' '[:lower:]')
           if [ -n "$PAGES_BASE_PATH" ]; then
             export VITE_BASE_PATH="${PAGES_BASE_PATH%/}/"
-          elif echo "$REPO_NAME" | grep -q '\.github\.io$'; then
+          elif [ "$LOWER_REPO" = "$LOWER_OWNER_SITE" ]; then
             export VITE_BASE_PATH="/"
           elif [ -n "$REPO_NAME" ]; then
             export VITE_BASE_PATH="/${REPO_NAME}/"

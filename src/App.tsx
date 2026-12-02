@@ -53,10 +53,43 @@ function getInitialRoomId(): string {
   );
 }
 
+const KNOWN_LEAF_SEGMENTS = new Set([
+  "index.html",
+  "overview",
+  "home",
+  "rudra-edits",
+  "editor",
+  "timeline",
+  "live",
+  "vault",
+  "orders",
+  "order",
+  "submit",
+  "reviews",
+  "review",
+  "support",
+]);
+
 function getBasePrefix(): string {
   const raw = import.meta.env.BASE_URL || "/";
-  if (raw === "./" || raw === "/") return "";
-  return raw.replace(/\/+$/, "");
+  if (raw !== "./" && raw !== "/") {
+    return raw.replace(/\/+$/, "");
+  }
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname.toLowerCase();
+    const firstSeg = window.location.pathname
+      .split("/")
+      .filter(Boolean)[0]
+      ?.toLowerCase();
+    if (
+      firstSeg &&
+      !KNOWN_LEAF_SEGMENTS.has(firstSeg) &&
+      (host.endsWith(".github.io") || firstSeg.endsWith(".github.io"))
+    ) {
+      return `/${firstSeg}`;
+    }
+  }
+  return "";
 }
 
 function isRelativeAssetDeployment(): boolean {
@@ -65,7 +98,7 @@ function isRelativeAssetDeployment(): boolean {
     (typeof window !== "undefined" &&
       (Boolean(window.__RUDRA_INLINE_ASSETS__) ||
         (window.location.hostname.toLowerCase().endsWith(".github.io") &&
-          getBasePrefix() === ""))) ||
+          (import.meta.env.BASE_URL || "/") === "/"))) ||
     (typeof document !== "undefined" &&
       Boolean(document.querySelector('script[src^="./"]')))
   );

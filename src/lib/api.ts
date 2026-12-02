@@ -60,12 +60,17 @@ export function staticUrl(path: string): string {
     }
   }
   const base = import.meta.env.BASE_URL || "/";
-  if (
-    base === "/" &&
-    typeof document !== "undefined" &&
-    document.querySelector('script[src^="./"]')
-  ) {
-    return `./${clean}`;
+  if (base === "/" && typeof window !== "undefined") {
+    const isGitHubSubpath =
+      window.location.hostname.toLowerCase().endsWith(".github.io") &&
+      window.location.pathname.split("/").filter(Boolean).length > 0;
+    if (
+      isGitHubSubpath ||
+      (typeof document !== "undefined" &&
+        Boolean(document.querySelector('script[src^="./"]')))
+    ) {
+      return `./${clean}`;
+    }
   }
   return `${base}${clean}`;
 }
