@@ -39,6 +39,57 @@ export default defineConfig(() => {
           }
           if (fs.existsSync(distDir)) {
             fs.writeFileSync(path.join(distDir, '.nojekyll'), '');
+
+            // Build self-contained index.html (inlining JS and CSS) for bulletproof GitHub Pages deployment
+            const indexPath = path.join(distDir, 'index.html');
+            if (fs.existsSync(indexPath)) {
+              let html = fs.readFileSync(indexPath, 'utf8');
+
+              const inlineAssets: Record<string, string> = {};
+              const imageRelPaths = [
+                'assets/aistudio/IMG-20260708-WA0000_78ffaa86.jpg',
+                'src/assets/images/hero_color_suite_1795585783818.jpg',
+              ];
+              for (const rel of imageRelPaths) {
+                const abs = path.join(distDir, rel);
+                if (fs.existsSync(abs)) {
+                  const b64 = fs.readFileSync(abs).toString('base64');
+                  inlineAssets[rel] = `data:image/jpeg;base64,${b64}`;
+                }
+              }
+
+              const cssMatch = html.match(
+                /<link\s+rel="stylesheet"[^>]*href="([^"]+\.css)"[^>]*>/i
+              );
+              if (cssMatch) {
+                const cssFile = cssMatch[1].replace(/^\/+/, '');
+                const cssAbs = path.join(distDir, cssFile);
+                if (fs.existsSync(cssAbs)) {
+                  const cssText = fs.readFileSync(cssAbs, 'utf8').replace(/<\/style>/gi, '<\\/style>');
+                  html = html.replace(cssMatch[0], () => `<style>\n${cssText}\n</style>`);
+                }
+              }
+
+              const jsMatch = html.match(
+                /<script\s+type="module"[^>]*src="([^"]+\.js)"[^>]*><\/script>/i
+              );
+              if (jsMatch) {
+                const jsFile = jsMatch[1].replace(/^\/+/, '');
+                const jsAbs = path.join(distDir, jsFile);
+                if (fs.existsSync(jsAbs)) {
+                  const jsText = fs.readFileSync(jsAbs, 'utf8').replace(/<\/script/gi, '<\\/script');
+                  const inlineAssetsScript = `<script>window.__RUDRA_INLINE_ASSETS__=${JSON.stringify(inlineAssets)};</script>`;
+                  html = html.replace(jsMatch[0], '');
+                  html = html.replace(
+                    '</body>',
+                    () => `${inlineAssetsScript}\n<script type="module">\n${jsText}\n</script>\n</body>`
+                  );
+                }
+              }
+
+              fs.writeFileSync(indexPath, html, 'utf8');
+            }
+
             const indexHtml = path.join(distDir, 'index.html');
             const notFoundHtml = path.join(distDir, '404.html');
             if (fs.existsSync(indexHtml)) {
