@@ -109,8 +109,15 @@ function isAudioFile(file: File): boolean {
 }
 
 function normalizeOrder(raw: CustomerOrder): CustomerOrder {
+  const status: OrderStatus =
+    raw.status === "Queued" ||
+    raw.status === "In Progress" ||
+    raw.status === "Completed"
+      ? raw.status
+      : "Queued";
   return {
     ...raw,
+    status,
     attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
   };
 }
@@ -479,6 +486,8 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
   const autoDeleteTimersRef = useRef<Map<string, number>>(new Map());
   const deletedOrderIdsRef = useRef<Set<string>>(new Set());
   const prevFirestoreIdsRef = useRef<Set<string>>(new Set());
+  const serverStatsRef = useRef<StudioOrderStats | null>(null);
+  const firestoreStatsRef = useRef<StudioOrderStats | null>(null);
   const prevDefaultNameRef = useRef(defaultName);
   const prevDefaultEmailRef = useRef(defaultEmail);
 
@@ -592,28 +601,66 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     });
   }, []);
 
-  const mergeOrderStats = useCallback((incoming?: Partial<StudioOrderStats> | null) => {
-    if (!incoming) return;
-    setOrderStats((prev) => {
-      const next: StudioOrderStats = {
-        totalOrders: Math.max(
-          prev.totalOrders,
-          typeof incoming.totalOrders === "number" && Number.isFinite(incoming.totalOrders)
-            ? Math.max(0, Math.floor(incoming.totalOrders))
-            : 0
-        ),
-        completedOrders: Math.max(
-          prev.completedOrders,
-          typeof incoming.completedOrders === "number" &&
-            Number.isFinite(incoming.completedOrders)
-            ? Math.max(0, Math.floor(incoming.completedOrders))
-            : 0
-        ),
+  const mergeOrderStats = useCallback(
+    (
+      incoming?: Partial<StudioOrderStats> | null,
+      source: "server" | "firestore" | "local" = "local"
+    ) => {
+      if (!incoming) return;
+      const incomingTotal =
+        typeof incoming.totalOrders === "number" && Number.isFinite(incoming.totalOrders)
+          ? Math.max(0, Math.floor(incoming.totalOrders))
+          : 0;
+      const incomingCompleted =
+        typeof incoming.completedOrders === "number" &&
+        Number.isFinite(incoming.completedOrders)
+          ? Math.max(0, Math.floor(incoming.completedOrders))
+          : 0;
+      const sanitized: StudioOrderStats = {
+        totalOrders: Math.max(incomingTotal, incomingCompleted),
+        completedOrders: incomingCompleted,
       };
-      persistCachedOrderStats(next);
-      return next;
-    });
-  }, []);
+
+      if (source === "server") {
+        serverStatsRef.current = sanitized;
+      } else if (source === "firestore") {
+        firestoreStatsRef.current = sanitized;
+      }
+
+      setOrderStats((prev) => {
+        const hasAuthoritative =
+          serverStatsRef.current !== null || firestoreStatsRef.current !== null;
+        const serverStats = serverStatsRef.current;
+        const firestoreStats = firestoreStatsRef.current;
+
+        const nextTotal = hasAuthoritative
+          ? Math.max(
+              source === "local" ? prev.totalOrders : 0,
+              serverStats?.totalOrders ?? 0,
+              firestoreStats?.totalOrders ?? 0,
+              sanitized.totalOrders
+            )
+          : Math.max(prev.totalOrders, sanitized.totalOrders);
+
+        const nextCompleted = hasAuthoritative
+          ? source === "local"
+            ? sanitized.completedOrders
+            : Math.max(
+                serverStats?.completedOrders ?? 0,
+                firestoreStats?.completedOrders ?? 0
+              )
+          : Math.max(prev.completedOrders, sanitized.completedOrders);
+
+        const next: StudioOrderStats = {
+          totalOrders: Math.max(nextTotal, nextCompleted),
+          completedOrders: nextCompleted,
+        };
+        persistCachedOrderStats(next);
+        return next;
+      });
+    },
+    []
+  );
 
   const fetchOrdersList = useCallback(async () => {
     setLoadingOrders(true);
@@ -621,7 +668,10 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     let primaryError: unknown = null;
     let combinedServerOrders: CustomerOrder[] = [];
 
-    const readEndpoint = async (endpoint: string): Promise<CustomerOrder[]> => {
+    const readEndpoint = async (
+      endpoint: string,
+      isFallback = false
+    ): Promise<CustomerOrder[]> => {
       const res = await fetch(endpoint);
       if (!res.ok) {
         throw new Error(`Server returned status ${res.status}`);
@@ -630,18 +680,33 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         orders?: CustomerOrder[];
         orderStats?: StudioOrderStats;
       };
-      if (data.orderStats) {
-        mergeOrderStats(data.orderStats);
-      }
-      return Array.isArray(data.orders)
+      const parsedOrders = Array.isArray(data.orders)
         ? data.orders
             .map(normalizeOrder)
             .filter((o) => !deletedOrderIdsRef.current.has(o.orderId.toUpperCase()))
         : [];
+      if (data.orderStats) {
+        if (!isFallback) {
+          mergeOrderStats(data.orderStats, "server");
+        } else if (primaryError) {
+          const explicitCompleted = parsedOrders.filter(
+            (o) => o.status === "Completed"
+          ).length;
+          mergeOrderStats(
+            {
+              totalOrders: data.orderStats.totalOrders,
+              completedOrders:
+                parsedOrders.length === 0 ? explicitCompleted : data.orderStats.completedOrders,
+            },
+            "server"
+          );
+        }
+      }
+      return parsedOrders;
     };
 
     try {
-      combinedServerOrders = await readEndpoint(apiUrl("/api/orders"));
+      combinedServerOrders = await readEndpoint(apiUrl("/api/orders"), false);
     } catch (err) {
       primaryError = err;
     }
@@ -649,7 +714,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     const fallbackOrigin = getFallbackBackendOrigin();
     if (fallbackOrigin) {
       try {
-        const fallbackOrders = await readEndpoint(`${fallbackOrigin}/api/orders`);
+        const fallbackOrders = await readEndpoint(`${fallbackOrigin}/api/orders`, true);
         if (fallbackOrders.length > 0) {
           combinedServerOrders = mergeOrderLists(
             combinedServerOrders,
@@ -710,7 +775,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     const unsubscribeStats = subscribeToOrderStatsInFirestore(
       currentUserUid,
       (stats) => {
-        mergeOrderStats(stats);
+        mergeOrderStats(stats, "firestore");
       }
     );
     return () => unsubscribeStats();
@@ -724,6 +789,11 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         const currentIds = new Set(
           firestoreOrders.map((o) => o.orderId.toUpperCase())
         );
+        for (const ord of firestoreOrders) {
+          if (ord.status !== "Completed") {
+            deletedOrderIdsRef.current.delete(ord.orderId.toUpperCase());
+          }
+        }
         for (const prevId of prevFirestoreIdsRef.current) {
           if (!currentIds.has(prevId)) {
             deletedOrderIdsRef.current.add(prevId);
@@ -965,8 +1035,12 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     ) => {
       const sanitizedCreated: CustomerOrder = {
         ...created,
+        status: "Queued",
         dispatchNote: `Order ${created.orderId} confirmed. Choose Instagram or Telegram to send your Order ID, video file, and full query.`,
       };
+
+      deletedOrderIdsRef.current.delete(sanitizedCreated.orderId.toUpperCase());
+      cancelScheduledAutoDelete(sanitizedCreated.orderId);
 
       if (!options?.skipFirestoreSave) {
         try {
@@ -977,19 +1051,22 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
       }
 
       if (serverStats) {
-        mergeOrderStats(serverStats);
+        mergeOrderStats(serverStats, "server");
       } else {
-        mergeOrderStats({
-          totalOrders: Math.max(orderStats.totalOrders, orders.length) + 1,
-          completedOrders: orderStats.completedOrders,
-        });
+        mergeOrderStats(
+          {
+            totalOrders: Math.max(orderStats.totalOrders, orders.length) + 1,
+            completedOrders: orderStats.completedOrders,
+          },
+          "local"
+        );
       }
       if (currentUserUid) {
         void recordNewOrderInFirestoreStats(
           Math.max(orderStats.totalOrders, orders.length) + 1
         )
           .then((stats) => {
-            if (stats) mergeOrderStats(stats);
+            if (stats) mergeOrderStats(stats, "firestore");
           })
           .catch((fsErr) => {
             console.warn("Could not record new order in Firestore stats:", fsErr);
@@ -1205,16 +1282,30 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
     const previousOrder = orders.find((o) => o.orderId === orderId);
     const transitioningToCompleted =
       previousOrder?.status !== "Completed" && status === "Completed";
+    const revertingFromCompleted =
+      previousOrder?.status === "Completed" && status !== "Completed";
     if (status === "Completed") {
       scheduleAutoDeleteCompletedOrder(orderId);
       if (transitioningToCompleted) {
-        mergeOrderStats({
-          totalOrders: Math.max(orderStats.totalOrders, orders.length),
-          completedOrders: orderStats.completedOrders + 1,
-        });
+        mergeOrderStats(
+          {
+            totalOrders: Math.max(orderStats.totalOrders, orders.length),
+            completedOrders: orderStats.completedOrders + 1,
+          },
+          "local"
+        );
       }
     } else {
       cancelScheduledAutoDelete(orderId);
+      if (revertingFromCompleted) {
+        mergeOrderStats(
+          {
+            totalOrders: Math.max(orderStats.totalOrders, orders.length),
+            completedOrders: Math.max(0, orderStats.completedOrders - 1),
+          },
+          "local"
+        );
+      }
     }
 
     setOrders((prev) => {
@@ -1234,7 +1325,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         const stats = await recordCompletedOrderInFirestoreStats(
           Math.max(orderStats.totalOrders, orders.length)
         );
-        if (stats) mergeOrderStats(stats);
+        if (stats) mergeOrderStats(stats, "firestore");
       }
     } catch (fsErr) {
       console.warn("Could not update Firestore order status:", fsErr);
@@ -1259,7 +1350,7 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
         orderStats?: StudioOrderStats;
       };
       if (data.orderStats) {
-        mergeOrderStats(data.orderStats);
+        mergeOrderStats(data.orderStats, "server");
       }
       if (data.order) {
         const updated = normalizeOrder(data.order);
@@ -1475,12 +1566,18 @@ export const CustomerOrderView: React.FC<CustomerOrderViewProps> = ({
   const queuedCount = orders.filter((o) => o.status === "Queued").length;
   const inProgressCount = orders.filter((o) => o.status === "In Progress").length;
   const pendingCount = queuedCount + inProgressCount;
+  const explicitCompletedInList = orders.filter(
+    (o) => o.status === "Completed"
+  ).length;
+  const completedOrdersCount = Math.max(
+    orderStats.completedOrders,
+    explicitCompletedInList
+  );
   const totalOrdersCount = Math.max(
     orderStats.totalOrders,
     orders.length,
-    orderStats.completedOrders + pendingCount
+    completedOrdersCount + pendingCount
   );
-  const completedOrdersCount = Math.max(0, totalOrdersCount - pendingCount);
 
   return (
     <main className="relative isolate overflow-x-clip min-h-[calc(100vh-3.5rem)] bg-[#e9eff6] dark:bg-[#05070a] text-slate-900 dark:text-[#f5f5f7] transition-colors duration-200">

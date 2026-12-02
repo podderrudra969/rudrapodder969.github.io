@@ -768,8 +768,11 @@ export function subscribeToOrdersInFirestore(
 
   let primaryOrders: CustomerOrder[] = [];
   let guestIntakes: CustomerOrder[] = [];
+  let hasPrimarySnap = false;
+  let hasIntakesSnap = !options.isAdmin;
 
   const emitMerged = () => {
+    if (!hasPrimarySnap || !hasIntakesSnap) return;
     const map = new Map<string, CustomerOrder>();
     for (const o of guestIntakes) {
       map.set(o.orderId.toUpperCase(), o);
@@ -795,6 +798,7 @@ export function subscribeToOrdersInFirestore(
   const unsubPrimary = onSnapshot(
     q,
     (snapshot) => {
+      hasPrimarySnap = true;
       primaryOrders = snapshot.docs.map((snap) => {
         const mapped = mapSnapshotToOrder(snap.id, snap.data() as Record<string, unknown>);
         ORDER_COLLECTION_BY_ID.set(mapped.orderId.toUpperCase(), "orders");
@@ -803,6 +807,8 @@ export function subscribeToOrdersInFirestore(
       emitMerged();
     },
     (error) => {
+      hasPrimarySnap = true;
+      emitMerged();
       try {
         handleFirestoreError(error, OperationType.LIST, path);
       } catch (structuredErr) {
@@ -824,6 +830,7 @@ export function subscribeToOrdersInFirestore(
   const unsubIntakes = onSnapshot(
     query(collection(db, "order_intakes"), limit(100)),
     (snapshot) => {
+      hasIntakesSnap = true;
       guestIntakes = snapshot.docs.map((snap) => {
         const mapped = mapSnapshotToOrder(snap.id, snap.data() as Record<string, unknown>);
         if (!ORDER_COLLECTION_BY_ID.has(mapped.orderId.toUpperCase())) {
@@ -834,6 +841,8 @@ export function subscribeToOrdersInFirestore(
       emitMerged();
     },
     (error) => {
+      hasIntakesSnap = true;
+      emitMerged();
       try {
         handleFirestoreError(error, OperationType.LIST, "order_intakes");
       } catch (structuredErr) {
