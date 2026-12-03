@@ -136,35 +136,16 @@
           "fadeInSec": 0.3,
           "fadeOutSec": 0.3,
           "colorGrade": {
-            "exposure": 0,
-            "contrast": 100,
-            "saturation": 100,
-            "temperature": 0,
-            "vignette": 0
+            "exposure": 6,
+            "contrast": 110,
+            "saturation": 112,
+            "temperature": 4,
+            "vignette": 16,
+            "glow": 68,
+            "clarity": 16,
+            "presetName": "Pro Editor Glow"
           },
-          "updatedBy": "Rudra Lead"
-        },
-        {
-          "id": "clip-2",
-          "assetId": "asset-tycee-montagem-blue",
-          "trackId": "track-v1",
-          "label": "Tycee Montagem Blue 4K",
-          "type": "video",
-          "startSec": 19.91,
-          "durationSec": 19.87,
-          "trimOffsetSec": 0,
-          "opacity": 100,
-          "scale": 100,
-          "fadeInSec": 0.3,
-          "fadeOutSec": 0.3,
-          "colorGrade": {
-            "exposure": 0,
-            "contrast": 100,
-            "saturation": 100,
-            "temperature": 0,
-            "vignette": 0
-          },
-          "updatedBy": "Rudra Lead"
+          "updatedBy": "Rudra Podder"
         },
         {
           "id": "clip-title-1",
@@ -172,7 +153,7 @@
           "trackId": "track-t1",
           "label": "Main Title Card",
           "type": "title",
-          "startSec": 1,
+          "startSec": 4.1,
           "durationSec": 4.5,
           "trimOffsetSec": 0,
           "opacity": 100,
@@ -187,33 +168,10 @@
             "temperature": 0,
             "vignette": 0
           },
-          "updatedBy": "Rudra Lead"
+          "updatedBy": "Rudra Podder"
         }
       ],
-      "comments": [
-        {
-          "id": "cmt-1",
-          "timecodeSec": 3.5,
-          "authorId": "seed-colorist",
-          "authorName": "Kenji Sato",
-          "authorRole": "Senior Colorist",
-          "authorColor": "#f59e0b",
-          "text": "Hold tungsten highlights on wet asphalt; pull midtone warmth down 4% before cut.",
-          "createdAt": "2026-11-24T20:40:00.000Z",
-          "resolved": false
-        },
-        {
-          "id": "cmt-2",
-          "timecodeSec": 11.2,
-          "authorId": "seed-director",
-          "authorName": "Elena Vance",
-          "authorRole": "Director",
-          "authorColor": "#0ea5e9",
-          "text": "Aerial mist reveal hits the beat nicely here. Keep 24fps cadence.",
-          "createdAt": "2026-11-24T21:05:00.000Z",
-          "resolved": true
-        }
-      ]
+      "comments": []
     }
   },
   "orders": [],

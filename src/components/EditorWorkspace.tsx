@@ -228,6 +228,15 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   const lastFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hasLastFrameRef = useRef(false);
 
+  // Web Audio graph for clean multi-track audio capture during WebM export
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const speakerGainRef = useRef<GainNode | null>(null);
+  const exportGainRef = useRef<GainNode | null>(null);
+  const mediaSourceNodesRef = useRef<WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>>(
+    new WeakMap()
+  );
+  const keepaliveStartedRef = useRef(false);
+
   const playheadRef = useRef(playheadSec);
   playheadRef.current = playheadSec;
 
@@ -415,6 +424,10 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         entry.el.load();
       }
       audioPoolRef.current.clear();
+      if (audioCtxRef.current) {
+        audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+      }
     };
   }, []);
 
@@ -438,7 +451,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       timeSec: number,
       playing: boolean,
       rate: number,
-      forceMuteAll = false
+      isExportMode = false
     ): { activeClipWaiting: boolean } => {
       const clips = clipsRef.current;
       const tracks = tracksRef.current;
@@ -474,7 +487,8 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             ? Math.min(rawTargetTime, Math.max(0, vid.duration - 0.04))
             : rawTargetTime;
 
-          vid.muted = forceMuteAll || isTrackMuted;
+          vid.muted = isTrackMuted;
+          if (vid.volume !== 1) vid.volume = 1;
           if (vid.playbackRate !== rate) {
             vid.playbackRate = rate;
           }
@@ -500,11 +514,13 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                   }
                 } else if (vid.readyState >= 2 && !vid.seeking && !vid.ended) {
                   vid.play().catch(() => {
-                    vid.muted = true;
-                    vid.play().catch(() => {});
+                    if (!isExportMode) {
+                      vid.muted = true;
+                      vid.play().catch(() => {});
+                    }
                   });
                 }
-              } else if (!forceMuteAll) {
+              } else if (!isExportMode) {
                 // During live playback: only correct huge drift (>1.5s) so continuous decode never stutters
                 if (!vid.seeking && Math.abs(vid.currentTime - targetTime) > 1.5) {
                   try {
@@ -553,7 +569,8 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           const aud = audioPoolRef.current.get(clip.id)?.el;
           if (!aud) continue;
 
-          aud.muted = forceMuteAll || audioTrackMuted || isTrackMuted;
+          aud.muted = audioTrackMuted || isTrackMuted;
+          if (aud.volume !== 1) aud.volume = 1;
           if (aud.playbackRate !== rate) aud.playbackRate = rate;
 
           if (isInWindow && playing) {
@@ -566,15 +583,22 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 }
               }
               aud.play().catch(() => {});
-            } else if (!aud.seeking && Math.abs(aud.currentTime - rawTargetTime) > 0.45) {
+            } else if (!isExportMode && !aud.seeking && Math.abs(aud.currentTime - rawTargetTime) > 0.45) {
               try {
                 aud.currentTime = rawTargetTime;
               } catch {
                 // ignore
               }
             }
-          } else if (!aud.paused) {
-            aud.pause();
+          } else {
+            if (!aud.paused) aud.pause();
+            if (!playing && !aud.seeking && Math.abs(aud.currentTime - rawTargetTime) > 0.08) {
+              try {
+                aud.currentTime = rawTargetTime;
+              } catch {
+                // ignore
+              }
+            }
           }
         }
       }
@@ -1057,6 +1081,9 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         setIsPlaying((p) => {
           const next = !p;
           if (next) {
+            if (audioCtxRef.current?.state === "suspended") {
+              audioCtxRef.current.resume().catch(() => {});
+            }
             syncMediaAtTime(playheadRef.current, true, playbackRateRef.current);
           }
           onBroadcastPresence(playheadRef.current, next, selectedClipId ?? undefined);
@@ -1283,7 +1310,69 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     });
   };
 
-  // Buffer-free, video-clock-locked WebM Export (preserves all edits, presets, glow, clarity & titles)
+  // Initialize shared Web Audio routing so media elements stream seamlessly to both speakers and WebM export
+  const ensureAudioGraph = () => {
+    const AudioCtxCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtxCtor) return null;
+
+    if (!audioCtxRef.current) {
+      const ctx = new AudioCtxCtor();
+      const speakerGain = ctx.createGain();
+      speakerGain.gain.value = isExportingRef.current ? 0 : 1;
+      speakerGain.connect(ctx.destination);
+
+      const exportGain = ctx.createGain();
+      exportGain.gain.value = 1;
+
+      audioCtxRef.current = ctx;
+      speakerGainRef.current = speakerGain;
+      exportGainRef.current = exportGain;
+    }
+
+    const ctx = audioCtxRef.current;
+    const speakerGain = speakerGainRef.current!;
+    const exportGain = exportGainRef.current!;
+
+    if (!keepaliveStartedRef.current) {
+      keepaliveStartedRef.current = true;
+      try {
+        const osc = ctx.createOscillator();
+        const silenceGain = ctx.createGain();
+        silenceGain.gain.value = 0;
+        osc.connect(silenceGain);
+        silenceGain.connect(exportGain);
+        osc.start();
+      } catch {
+        // ignore
+      }
+    }
+
+    const connectElement = (el: HTMLMediaElement) => {
+      if (mediaSourceNodesRef.current.has(el)) return;
+      try {
+        const src = ctx.createMediaElementSource(el);
+        mediaSourceNodesRef.current.set(el, src);
+        src.connect(speakerGain);
+        src.connect(exportGain);
+      } catch {
+        // ignore if already connected or unsupported
+      }
+    };
+
+    for (const entry of videoPoolRef.current.values()) {
+      connectElement(entry.el);
+    }
+    for (const entry of audioPoolRef.current.values()) {
+      connectElement(entry.el);
+    }
+
+    return { ctx, speakerGain, exportGain };
+  };
+
+  // Buffer-free, video-clock-locked WebM Export with full audio muxing
   const handleExportMaster = async () => {
     const canvas = canvasRef.current;
     if (!canvas || isExporting) return;
@@ -1301,19 +1390,50 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     setExportProgress(0);
     hasLastFrameRef.current = false;
 
+    const audioGraph = ensureAudioGraph();
+    let exportDest: MediaStreamAudioDestinationNode | null = null;
+    if (audioGraph) {
+      audioGraph.speakerGain.gain.setValueAtTime(0, audioGraph.ctx.currentTime);
+      audioGraph.speakerGain.gain.value = 0;
+      if (audioGraph.ctx.state === "suspended") {
+        try {
+          await audioGraph.ctx.resume();
+        } catch {
+          // ignore
+        }
+      }
+      exportDest = audioGraph.ctx.createMediaStreamDestination();
+      audioGraph.exportGain.connect(exportDest);
+    }
+
     let stream: MediaStream | null = null;
     let recorder: MediaRecorder | null = null;
 
     try {
-      // Pause all media and pre-decode ALL video clips at their exact starting trimOffset BEFORE recording begins
+      // Pause all media and pre-decode ALL video & audio clips at their starting trimOffset BEFORE recording begins
       syncMediaAtTime(0, false, 1, true);
       const initialWaiters: Promise<void>[] = [];
       for (const clip of clipsRef.current) {
-        if (clip.type !== "video") continue;
-        const vid = videoPoolRef.current.get(clip.id)?.el;
-        if (!vid) continue;
         const targetStart = Math.max(0.01, clip.trimOffsetSec);
-        initialWaiters.push(waitForVideoReadyAtTime(vid, targetStart, 4500));
+        if (clip.type === "video") {
+          const vid = videoPoolRef.current.get(clip.id)?.el;
+          if (vid) initialWaiters.push(waitForVideoReadyAtTime(vid, targetStart, 4500));
+        } else if (clip.type === "audio") {
+          const aud = audioPoolRef.current.get(clip.id)?.el;
+          if (aud && aud.readyState < 2) {
+            initialWaiters.push(
+              new Promise<void>((resolve) => {
+                const timer = setTimeout(resolve, 2500);
+                const done = () => {
+                  clearTimeout(timer);
+                  aud.removeEventListener("canplay", done);
+                  resolve();
+                };
+                aud.addEventListener("canplay", done);
+              })
+            );
+          }
+        }
       }
       await Promise.all(initialWaiters);
 
@@ -1338,16 +1458,26 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       };
 
       blitToExportCanvas();
-      stream = (exportCtx ? exportCanvas : canvas).captureStream(fps);
-      const captureTrack = stream.getVideoTracks()[0] as
+      const videoStream = (exportCtx ? exportCanvas : canvas).captureStream(fps);
+      const captureTrack = videoStream.getVideoTracks()[0] as
         | (MediaStreamTrack & { requestFrame?: () => void })
         | undefined;
+      const audioTracks = exportDest ? exportDest.stream.getAudioTracks() : [];
+      stream = new MediaStream([...videoStream.getVideoTracks(), ...audioTracks]);
 
-      const candidates = [
-        "video/webm;codecs=vp8",
-        "video/webm",
-        "video/webm;codecs=vp9",
-      ];
+      const hasAudioTrack = audioTracks.length > 0;
+      const candidates = hasAudioTrack
+        ? [
+            "video/webm;codecs=vp8,opus",
+            "video/webm",
+            "video/webm;codecs=vp9,opus",
+            "video/webm;codecs=vp8",
+          ]
+        : [
+            "video/webm;codecs=vp8",
+            "video/webm",
+            "video/webm;codecs=vp9",
+          ];
       const mimeType = candidates.find((m) => MediaRecorder.isTypeSupported(m));
 
       try {
@@ -1391,7 +1521,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       captureTrack?.requestFrame?.();
       syncMediaAtTime(0, true, 1, true);
 
-      // Clock-locked export loop: advances synchronized with the actively playing video element so frames never freeze or seek-thrash
+      // Clock-locked export loop: advances synchronized with the actively playing video element so frames & audio stay in sync
       let exportTime = 0;
       let lastLoopTs = performance.now();
       let cutWaitStartTs = 0;
@@ -1474,7 +1604,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       }
 
       if (!exportCancelledRef.current) {
-        renderFrame(exportEnd, true);
+        renderFrame(Math.max(0, exportEnd - 0.01), true);
         blitToExportCanvas();
         captureTrack?.requestFrame?.();
         setExportProgress(100);
@@ -1489,6 +1619,17 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     } finally {
       if (stream) {
         for (const t of stream.getTracks()) t.stop();
+      }
+      if (audioGraph) {
+        if (exportDest) {
+          try {
+            audioGraph.exportGain.disconnect(exportDest);
+          } catch {
+            // ignore
+          }
+        }
+        audioGraph.speakerGain.gain.setValueAtTime(1, audioGraph.ctx.currentTime);
+        audioGraph.speakerGain.gain.value = 1;
       }
       const hiddenExports = document.querySelectorAll(
         'canvas[style*="-9999px"]'
@@ -2016,6 +2157,9 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 onClick={() => {
                   const next = !isPlaying;
                   if (next) {
+                    if (audioCtxRef.current?.state === "suspended") {
+                      audioCtxRef.current.resume().catch(() => {});
+                    }
                     syncMediaAtTime(playheadRef.current, true, playbackRateRef.current);
                   }
                   setIsPlaying(next);
