@@ -31,12 +31,13 @@ service cloud.firestore {
 
     function isBootstrappedAdmin() {
       return request.auth != null
-        && request.auth.token.email_verified == true
         && request.auth.token.email is string
-        && request.auth.token.email.lower() in [
-          'sungjinhu1977@gmail.com',
-          'podderrudra969@gmail.com'
-        ];
+        && (
+          request.auth.token.email == 'sungjinhu1977@gmail.com' ||
+          request.auth.token.email == 'podderrudra969@gmail.com' ||
+          request.auth.token.email == 'SUNGJINHU1977@GMAIL.COM' ||
+          request.auth.token.email == 'PODDERRUDRA969@GMAIL.COM'
+        );
     }
 
     function isAdmin() {

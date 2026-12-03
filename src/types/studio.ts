@@ -24,6 +24,9 @@ export interface ClipColorGrade {
   saturation: number;  // 0 to 200
   temperature: number; // -40 to 40
   vignette: number;    // 0 to 100
+  glow?: number;       // 0 to 100 (Pro Editor Glow / Halation)
+  clarity?: number;    // 0 to 100 (Quality Enhancement / Crispness)
+  presetName?: string; // Applied video editing preset name
 }
 
 export interface TimelineClip {
