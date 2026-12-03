@@ -58,12 +58,20 @@ export default defineConfig(() => {
                 }
               }
 
+              const resolveDistAsset = (hrefOrSrc: string): string => {
+                let rel = hrefOrSrc.trim();
+                if (basePath && basePath !== '/' && basePath !== './' && rel.startsWith(basePath)) {
+                  rel = rel.slice(basePath.length);
+                }
+                rel = rel.replace(/^\.\//, '').replace(/^\/+/, '');
+                return path.join(distDir, rel);
+              };
+
               const cssMatch = html.match(
                 /<link\s+rel="stylesheet"[^>]*href="([^"]+\.css)"[^>]*>/i
               );
               if (cssMatch) {
-                const cssFile = cssMatch[1].replace(/^\/+/, '');
-                const cssAbs = path.join(distDir, cssFile);
+                const cssAbs = resolveDistAsset(cssMatch[1]);
                 if (fs.existsSync(cssAbs)) {
                   const cssText = fs.readFileSync(cssAbs, 'utf8').replace(/<\/style>/gi, '<\\/style>');
                   html = html.replace(cssMatch[0], () => `<style>\n${cssText}\n</style>`);
@@ -74,8 +82,7 @@ export default defineConfig(() => {
                 /<script\s+type="module"[^>]*src="([^"]+\.js)"[^>]*><\/script>/i
               );
               if (jsMatch) {
-                const jsFile = jsMatch[1].replace(/^\/+/, '');
-                const jsAbs = path.join(distDir, jsFile);
+                const jsAbs = resolveDistAsset(jsMatch[1]);
                 if (fs.existsSync(jsAbs)) {
                   const jsText = fs.readFileSync(jsAbs, 'utf8').replace(/<\/script/gi, '<\\/script');
                   const inlineAssetsScript = `<script>window.__RUDRA_INLINE_ASSETS__=${JSON.stringify(inlineAssets)};</script>`;
