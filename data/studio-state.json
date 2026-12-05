@@ -86,8 +86,8 @@
       "roomId": "obsidian-cut",
       "settings": {
         "title": "Obsidian Horizon — Director's Cut",
-        "resolution": "3840x2160",
-        "fps": 30,
+        "resolution": "1280x720",
+        "fps": 60,
         "durationSec": 40,
         "masterLut": "Rec.709 Neutral"
       },
@@ -172,6 +172,139 @@
         }
       ],
       "comments": []
+    },
+    "verify-e2e": {
+      "roomId": "verify-e2e",
+      "settings": {
+        "title": "Session: verify-e2e",
+        "resolution": "3840x2160",
+        "fps": 30,
+        "durationSec": 40,
+        "masterLut": "Rec.709 Neutral"
+      },
+      "tracks": [
+        {
+          "id": "track-t1",
+          "name": "T1 · Titles",
+          "kind": "title",
+          "muted": false,
+          "locked": false
+        },
+        {
+          "id": "track-v2",
+          "name": "V2 · Overlays",
+          "kind": "video",
+          "muted": false,
+          "locked": false
+        },
+        {
+          "id": "track-v1",
+          "name": "V1 · Picture",
+          "kind": "video",
+          "muted": false,
+          "locked": false
+        },
+        {
+          "id": "track-a1",
+          "name": "A1 · Mixdown",
+          "kind": "audio",
+          "muted": false,
+          "locked": false
+        }
+      ],
+      "clips": [
+        {
+          "id": "clip-1",
+          "assetId": "asset-navia-montagem-white",
+          "trackId": "track-v1",
+          "label": "Navia Montagem White",
+          "type": "video",
+          "startSec": 0,
+          "durationSec": 19.91,
+          "trimOffsetSec": 0,
+          "opacity": 100,
+          "scale": 100,
+          "fadeInSec": 0.3,
+          "fadeOutSec": 0.3,
+          "colorGrade": {
+            "exposure": 0,
+            "contrast": 100,
+            "saturation": 100,
+            "temperature": 0,
+            "vignette": 0
+          },
+          "updatedBy": "Rudra Lead"
+        },
+        {
+          "id": "clip-2",
+          "assetId": "asset-tycee-montagem-blue",
+          "trackId": "track-v1",
+          "label": "Tycee Montagem Blue 4K",
+          "type": "video",
+          "startSec": 19.91,
+          "durationSec": 19.87,
+          "trimOffsetSec": 0,
+          "opacity": 100,
+          "scale": 100,
+          "fadeInSec": 0.3,
+          "fadeOutSec": 0.3,
+          "colorGrade": {
+            "exposure": 0,
+            "contrast": 100,
+            "saturation": 100,
+            "temperature": 0,
+            "vignette": 0
+          },
+          "updatedBy": "Rudra Lead"
+        },
+        {
+          "id": "clip-title-1",
+          "assetId": "title-node",
+          "trackId": "track-t1",
+          "label": "Main Title Card",
+          "type": "title",
+          "startSec": 1,
+          "durationSec": 4.5,
+          "trimOffsetSec": 0,
+          "opacity": 100,
+          "scale": 100,
+          "overlayText": "RUDRA EDITS",
+          "fadeInSec": 0.4,
+          "fadeOutSec": 0.4,
+          "colorGrade": {
+            "exposure": 0,
+            "contrast": 100,
+            "saturation": 100,
+            "temperature": 0,
+            "vignette": 0
+          },
+          "updatedBy": "Rudra Lead"
+        }
+      ],
+      "comments": [
+        {
+          "id": "cmt-1",
+          "timecodeSec": 3.5,
+          "authorId": "seed-colorist",
+          "authorName": "Kenji Sato",
+          "authorRole": "Senior Colorist",
+          "authorColor": "#f59e0b",
+          "text": "Hold tungsten highlights on wet asphalt; pull midtone warmth down 4% before cut.",
+          "createdAt": "2026-11-24T20:40:00.000Z",
+          "resolved": false
+        },
+        {
+          "id": "cmt-2",
+          "timecodeSec": 11.2,
+          "authorId": "seed-director",
+          "authorName": "Elena Vance",
+          "authorRole": "Director",
+          "authorColor": "#0ea5e9",
+          "text": "Aerial mist reveal hits the beat nicely here. Keep 24fps cadence.",
+          "createdAt": "2026-11-24T21:05:00.000Z",
+          "resolved": true
+        }
+      ]
     }
   },
   "orders": [],

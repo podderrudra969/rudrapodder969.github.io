@@ -150,6 +150,25 @@ const VIDEO_EDIT_PRESETS: VideoEditPreset[] = [
   },
 ];
 
+interface ExportQualityPreset {
+  id: string;
+  label: string;
+  shortLabel: string;
+  resolution: ProjectSettings["resolution"];
+  width: number;
+  height: number;
+  fps: 30 | 60;
+  videoBitsPerSecond: number;
+}
+
+const EXPORT_QUALITY_PRESETS: ExportQualityPreset[] = [
+  { id: "720p-30", label: "720p 30fps", shortLabel: "720p 30fps", resolution: "1280x720", width: 1280, height: 720, fps: 30, videoBitsPerSecond: 6_000_000 },
+  { id: "720p-60", label: "720p 60fps", shortLabel: "720p 60fps", resolution: "1280x720", width: 1280, height: 720, fps: 60, videoBitsPerSecond: 9_000_000 },
+  { id: "1080p-30", label: "1080p 30fps", shortLabel: "1080p 30fps", resolution: "1920x1080", width: 1920, height: 1080, fps: 30, videoBitsPerSecond: 12_000_000 },
+  { id: "1080p-60", label: "1080p 60fps", shortLabel: "1080p 60fps", resolution: "1920x1080", width: 1920, height: 1080, fps: 60, videoBitsPerSecond: 18_000_000 },
+  { id: "4k-30", label: "4K 30fps", shortLabel: "4K 30fps", resolution: "3840x2160", width: 3840, height: 2160, fps: 30, videoBitsPerSecond: 28_000_000 },
+];
+
 interface EditorWorkspaceProps {
   roomState: ProjectRoomState;
   localUser: LocalUser;
@@ -212,6 +231,21 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   const [roomInput, setRoomInput] = useState(roomState.roomId);
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
+  const [exportPresetId, setExportPresetId] = useState<string>(() => {
+    const match = EXPORT_QUALITY_PRESETS.find(
+      (p) =>
+        `${p.width}x${p.height}` === roomState.settings.resolution &&
+        p.fps === roomState.settings.fps
+    );
+    return match ? match.id : "1080p-30";
+  });
+
+  const exportPreset = useMemo(
+    () =>
+      EXPORT_QUALITY_PRESETS.find((p) => p.id === exportPresetId) ??
+      EXPORT_QUALITY_PRESETS[2],
+    [exportPresetId]
+  );
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const timelineScrollRef = useRef<HTMLDivElement>(null);
@@ -227,6 +261,8 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   const clarityCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hasLastFrameRef = useRef(false);
+  const exportLastFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hasExportLastFrameRef = useRef(false);
 
   // Web Audio graph for clean multi-track audio capture during WebM export
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -261,10 +297,15 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   const isExportingRef = useRef(isExporting);
   isExportingRef.current = isExporting;
 
+  const exportPresetRef = useRef(exportPreset);
+  exportPresetRef.current = exportPreset;
+
   const exportCancelledRef = useRef(false);
   const selectedClipTrackRef = useRef<string | undefined>(undefined);
   const lastBroadcastRef = useRef(0);
-  const renderFrameRef = useRef<(timeSec: number, forceEdited?: boolean) => void>(() => {});
+  const renderFrameRef = useRef<
+    (timeSec: number, forceEdited?: boolean, targetCanvas?: HTMLCanvasElement | null) => void
+  >(() => {});
 
   useEffect(() => {
     setRoomInput(roomState.roomId);
@@ -608,16 +649,24 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     []
   );
 
-  // Render composite frame to Program Monitor Canvas (used by live preview + export)
-  const renderFrame = useCallback((timeSec: number, forceEdited = false) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d", { alpha: false });
-    if (!ctx) return;
+  // Render composite frame to Program Monitor Canvas or native-resolution export canvas
+  const renderFrame = useCallback(
+    (timeSec: number, forceEdited = false, targetCanvas?: HTMLCanvasElement | null) => {
+      const canvas = targetCanvas || canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d", {
+        alpha: false,
+        willReadFrequently: Boolean(targetCanvas),
+      });
+      if (!ctx) return;
 
-    const W = canvas.width;
-    const H = canvas.height;
-    const bypassEdits = !forceEdited && previewModeRef.current === "before";
+      const cacheCanvasRef = targetCanvas ? exportLastFrameCanvasRef : lastFrameCanvasRef;
+      const hasCacheRef = targetCanvas ? hasExportLastFrameRef : hasLastFrameRef;
+
+      const W = canvas.width;
+      const H = canvas.height;
+      const scaleFactor = H / 720;
+      const bypassEdits = !forceEdited && previewModeRef.current === "before";
 
     const clips = clipsRef.current;
     const tracks = tracksRef.current;
@@ -679,8 +728,8 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     let maxDrawnAlpha = 0;
 
     // If a picture clip IS at playhead but still decoding a frame after a seek, keep last frame instead of flashing black (and still render titles on top)
-    if (hasActivePictureClip && !canDrawAnyVisual && hasLastFrameRef.current && lastFrameCanvasRef.current) {
-      ctx.drawImage(lastFrameCanvasRef.current, 0, 0, W, H);
+    if (hasActivePictureClip && !canDrawAnyVisual && hasCacheRef.current && cacheCanvasRef.current) {
+      ctx.drawImage(cacheCanvasRef.current, 0, 0, W, H);
     } else {
 
     for (const trackId of trackOrder) {
@@ -882,14 +931,14 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     }
 
     if (!drewAnyVisual && !hasActivePictureClip) {
-      hasLastFrameRef.current = false;
+      hasCacheRef.current = false;
       ctx.fillStyle = "#71717a";
-      ctx.font = "500 16px 'JetBrains Mono', monospace";
+      ctx.font = `500 ${Math.round(16 * scaleFactor)}px 'JetBrains Mono', monospace`;
       ctx.textAlign = "center";
       ctx.fillText("No active picture clip at playhead", W / 2, H / 2);
     }
 
-    // Draw Title Track (T1) when in Edited / Export mode
+    // Draw Title Track (T1) when in Edited / Export mode (scaled proportionally to export resolution)
     const titleTrack = tracks.find((t) => t.id === "track-t1");
     if (!bypassEdits && titleTrack && !titleTrack.muted) {
       const activeTitles = clips.filter(
@@ -909,35 +958,38 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         }
         ctx.save();
         ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+        const barTop = H - Math.round(140 * scaleFactor);
+        const barH = Math.round(92 * scaleFactor);
+        const textY = H - Math.round(94 * scaleFactor);
         ctx.fillStyle = "rgba(0, 0, 0, 0.38)";
-        ctx.fillRect(0, H - 140, W, 92);
+        ctx.fillRect(0, barTop, W, barH);
         ctx.fillStyle = "#ffffff";
-        ctx.font = `700 ${Math.round(42 * (tClip.scale / 100))}px 'Plus Jakarta Sans', sans-serif`;
+        ctx.font = `700 ${Math.round(42 * scaleFactor * (tClip.scale / 100))}px 'Plus Jakarta Sans', sans-serif`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(tClip.overlayText || tClip.label, W / 2, H - 94);
+        ctx.fillText(tClip.overlayText || tClip.label, W / 2, textY);
         ctx.restore();
       }
     }
 
     // Cache last cleanly rendered non-faded picture frame to mask single-frame cut decodes (never cache black fade-in frame)
     if (drewAnyVisual && maxDrawnAlpha >= 0.25) {
-      if (!lastFrameCanvasRef.current) {
+      if (!cacheCanvasRef.current) {
         const lfc = document.createElement("canvas");
         lfc.width = W;
         lfc.height = H;
-        lastFrameCanvasRef.current = lfc;
+        cacheCanvasRef.current = lfc;
       } else if (
-        lastFrameCanvasRef.current.width !== W ||
-        lastFrameCanvasRef.current.height !== H
+        cacheCanvasRef.current.width !== W ||
+        cacheCanvasRef.current.height !== H
       ) {
-        lastFrameCanvasRef.current.width = W;
-        lastFrameCanvasRef.current.height = H;
+        cacheCanvasRef.current.width = W;
+        cacheCanvasRef.current.height = H;
       }
-      const lCtx = lastFrameCanvasRef.current.getContext("2d");
+      const lCtx = cacheCanvasRef.current.getContext("2d");
       if (lCtx) {
         lCtx.drawImage(canvas, 0, 0, W, H);
-        hasLastFrameRef.current = true;
+        hasCacheRef.current = true;
       }
     }
 
@@ -1372,11 +1424,12 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     return { ctx, speakerGain, exportGain };
   };
 
-  // Buffer-free, video-clock-locked WebM Export with full audio muxing
+  // Buffer-free, native-quality WebM Export with full audio muxing
   const handleExportMaster = async () => {
-    const canvas = canvasRef.current;
-    if (!canvas || isExporting) return;
+    const previewCanvas = canvasRef.current;
+    if (!previewCanvas || isExporting) return;
 
+    const chosenPreset = exportPresetRef.current;
     const exportEnd = Math.max(
       ...clipsRef.current.map((c) => c.startSec + c.durationSec),
       4
@@ -1385,10 +1438,12 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
     exportCancelledRef.current = false;
     setIsPlaying(false);
+    setIsBuffering(false);
     setIsExporting(true);
     isExportingRef.current = true;
     setExportProgress(0);
     hasLastFrameRef.current = false;
+    hasExportLastFrameRef.current = false;
 
     const audioGraph = ensureAudioGraph();
     let exportDest: MediaStreamAudioDestinationNode | null = null;
@@ -1408,6 +1463,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
     let stream: MediaStream | null = null;
     let recorder: MediaRecorder | null = null;
+    let exportCanvas: HTMLCanvasElement | null = null;
 
     try {
       // Pause all media and pre-decode ALL video & audio clips at their starting trimOffset BEFORE recording begins
@@ -1437,28 +1493,38 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       }
       await Promise.all(initialWaiters);
 
-      renderFrame(0, true);
+      const fps = chosenPreset.fps;
+      const frameWaitMs = Math.max(14, Math.floor(1000 / fps));
 
-      const fps = settingsRef.current.fps || 30;
-      const exportCanvas = document.createElement("canvas");
-      exportCanvas.width = canvas.width;
-      exportCanvas.height = canvas.height;
+      exportCanvas = document.createElement("canvas");
+      exportCanvas.width = chosenPreset.width;
+      exportCanvas.height = chosenPreset.height;
       exportCanvas.style.cssText =
         "position:fixed;left:-9999px;top:-9999px;width:2px;height:2px;opacity:0;pointer-events:none;";
       document.body.appendChild(exportCanvas);
-      const exportCtx = exportCanvas.getContext("2d", {
+      // Warm 2D context with willReadFrequently for reliable captureStream ticks in headless/desktop Chromium
+      exportCanvas.getContext("2d", {
         alpha: false,
         willReadFrequently: true,
       });
 
-      const blitToExportCanvas = () => {
-        if (exportCtx) {
-          exportCtx.drawImage(canvas, 0, 0, exportCanvas.width, exportCanvas.height);
+      const previewCtx = previewCanvas.getContext("2d", { alpha: false });
+      const paintExportFrame = (tSec: number) => {
+        if (!exportCanvas) return;
+        renderFrame(tSec, true, exportCanvas);
+        if (previewCtx) {
+          previewCtx.drawImage(
+            exportCanvas,
+            0,
+            0,
+            previewCanvas.width,
+            previewCanvas.height
+          );
         }
       };
 
-      blitToExportCanvas();
-      const videoStream = (exportCtx ? exportCanvas : canvas).captureStream(fps);
+      paintExportFrame(0);
+      const videoStream = exportCanvas.captureStream(fps);
       const captureTrack = videoStream.getVideoTracks()[0] as
         | (MediaStreamTrack & { requestFrame?: () => void })
         | undefined;
@@ -1482,10 +1548,22 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
       try {
         recorder = mimeType
-          ? new MediaRecorder(stream, { mimeType })
-          : new MediaRecorder(stream);
+          ? new MediaRecorder(stream, {
+              mimeType,
+              videoBitsPerSecond: chosenPreset.videoBitsPerSecond,
+              audioBitsPerSecond: hasAudioTrack ? 128_000 : undefined,
+            })
+          : new MediaRecorder(stream, {
+              videoBitsPerSecond: chosenPreset.videoBitsPerSecond,
+            });
       } catch {
-        recorder = new MediaRecorder(stream);
+        try {
+          recorder = mimeType
+            ? new MediaRecorder(stream, { mimeType })
+            : new MediaRecorder(stream);
+        } catch {
+          recorder = new MediaRecorder(stream);
+        }
       }
       const chunks: BlobPart[] = [];
 
@@ -1493,6 +1571,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         if (e.data && e.data.size > 0) chunks.push(e.data);
       };
 
+      const qualitySlug = chosenPreset.shortLabel.toLowerCase().replace(/\s+/g, "-");
       const finished = new Promise<void>((resolve) => {
         if (!recorder) {
           resolve();
@@ -1507,7 +1586,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             a.href = url;
             a.download = `${settingsRef.current.title
               .toLowerCase()
-              .replace(/[^a-z0-9]+/g, "-")}-edited.webm`;
+              .replace(/[^a-z0-9]+/g, "-")}-${qualitySlug}-edited.webm`;
             document.body.appendChild(a);
             a.click();
             a.remove();
@@ -1529,17 +1608,26 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
       while (exportTime < exportEnd && !exportCancelledRef.current) {
         await new Promise<void>((resolve) => {
+          const stepStart = performance.now();
+          const targetDelay = chosenPreset.fps <= 30 ? frameWaitMs - 2 : 0;
           let settled = false;
           const finish = () => {
             if (settled) return;
             settled = true;
             resolve();
           };
-          const timerId = setTimeout(finish, 40);
-          requestAnimationFrame(() => {
-            clearTimeout(timerId);
-            finish();
-          });
+          const waitNextTick = () => {
+            const timerId = setTimeout(finish, frameWaitMs);
+            requestAnimationFrame(() => {
+              clearTimeout(timerId);
+              if (performance.now() - stepStart >= targetDelay) {
+                finish();
+              } else {
+                waitNextTick();
+              }
+            });
+          };
+          waitNextTick();
         });
         if (exportCancelledRef.current) break;
 
@@ -1591,8 +1679,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           exportTime = Math.min(exportEnd, exportTime + dt);
         }
 
-        renderFrame(exportTime, true);
-        blitToExportCanvas();
+        paintExportFrame(exportTime);
         captureTrack?.requestFrame?.();
         playheadRef.current = exportTime;
 
@@ -1604,8 +1691,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       }
 
       if (!exportCancelledRef.current) {
-        renderFrame(Math.max(0, exportEnd - 0.01), true);
-        blitToExportCanvas();
+        paintExportFrame(Math.max(0, exportEnd - 0.01));
         captureTrack?.requestFrame?.();
         setExportProgress(100);
       }
@@ -1631,16 +1717,45 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         audioGraph.speakerGain.gain.setValueAtTime(1, audioGraph.ctx.currentTime);
         audioGraph.speakerGain.gain.value = 1;
       }
+      if (exportCanvas) {
+        exportCanvas.remove();
+      }
       const hiddenExports = document.querySelectorAll(
         'canvas[style*="-9999px"]'
       );
       hiddenExports.forEach((el) => el.remove());
+      exportLastFrameCanvasRef.current = null;
+      hasExportLastFrameRef.current = false;
+      hasLastFrameRef.current = false;
+      playheadRef.current = savedPlayhead;
+      syncMediaAtTime(savedPlayhead, false, playbackRateRef.current);
+
+      const restoreWaiters: Promise<void>[] = [];
+      for (const clip of clipsRef.current) {
+        if (
+          clip.type === "video" &&
+          savedPlayhead >= clip.startSec &&
+          savedPlayhead < clip.startSec + clip.durationSec
+        ) {
+          const vid = videoPoolRef.current.get(clip.id)?.el;
+          if (vid) {
+            const targetTime = Math.max(
+              0.01,
+              clip.trimOffsetSec + (savedPlayhead - clip.startSec)
+            );
+            restoreWaiters.push(waitForVideoReadyAtTime(vid, targetTime, 800));
+          }
+        }
+      }
+      if (restoreWaiters.length > 0) {
+        await Promise.all(restoreWaiters);
+      }
+
       isExportingRef.current = false;
       setIsExporting(false);
+      setIsBuffering(false);
       setExportProgress(0);
-      playheadRef.current = savedPlayhead;
       setPlayheadSec(savedPlayhead);
-      syncMediaAtTime(savedPlayhead, false, playbackRateRef.current);
       renderFrame(savedPlayhead);
     }
   };
@@ -1886,29 +2001,56 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             compact
           />
 
-          {isExporting ? (
-            <button
-              type="button"
-              onClick={() => {
-                exportCancelledRef.current = true;
+          <div className="flex items-center gap-1.5 shrink-0">
+            <select
+              aria-label="Export quality"
+              value={exportPreset.id}
+              disabled={isExporting}
+              onChange={(e) => {
+                const nextPreset = EXPORT_QUALITY_PRESETS.find(
+                  (p) => p.id === e.target.value
+                );
+                if (!nextPreset) return;
+                setExportPresetId(nextPreset.id);
+                onUpdateSettings({
+                  resolution: nextPreset.resolution,
+                  fps: nextPreset.fps,
+                });
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/40 bg-destructive/15 px-3.5 py-1.5 text-xs font-semibold text-destructive hover:bg-destructive/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="Cancel export"
+              className="rounded-lg border border-border bg-background px-2.5 py-1.5 font-mono text-xs font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary disabled:opacity-50 cursor-pointer"
+              title="Select export resolution and frame rate"
             >
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              <span>Rendering {exportProgress}%</span>
-              <X className="h-3.5 w-3.5 ml-0.5" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={handleExportMaster}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Export WebM</span>
-            </button>
-          )}
+              {EXPORT_QUALITY_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.shortLabel}
+                </option>
+              ))}
+            </select>
+
+            {isExporting ? (
+              <button
+                type="button"
+                onClick={() => {
+                  exportCancelledRef.current = true;
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/40 bg-destructive/15 px-3.5 py-1.5 text-xs font-semibold text-destructive hover:bg-destructive/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="Cancel export"
+              >
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>Rendering {exportProgress}%</span>
+                <X className="h-3.5 w-3.5 ml-0.5" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleExportMaster}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Export WebM</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

@@ -80,7 +80,7 @@ export interface Collaborator {
 
 export interface ProjectSettings {
   title: string;
-  resolution: "3840x2160" | "1920x1080" | "2560x1440";
+  resolution: "3840x2160" | "1920x1080" | "2560x1440" | "1280x720";
   fps: 24 | 30 | 60;
   durationSec: number;
   masterLut: "Rec.709 Neutral" | "Kodak 2383 Print" | "Obsidian Teal" | "Bleach Bypass";
